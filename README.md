@@ -16,6 +16,23 @@ Later H230 discussions may extend MiniOS with:
 **None of those components are implemented yet.** This repository is
 Topic 1 only.
 
+## Project Pitch
+
+MiniOS is a userspace process-management and scheduling system written in
+Rust. Across future H230 discussions, the system can naturally grow to
+include:
+
+- **Linked data structure:** a linked ready queue containing runnable
+  processes.
+- **Concurrent control flows:** a scheduler, process monitor, and other
+  components running concurrently using Rust threads and synchronization
+  primitives.
+- **Networking:** a TCP client-server interface for inspecting or
+  controlling MiniOS remotely.
+
+The system will be extended incrementally as each course topic is
+introduced.
+
 ## Topic 1
 
 Topic 1 explores Rust ownership and memory semantics using
@@ -34,8 +51,9 @@ unless ownership is returned, as `inspect_and_return` does.
 `i32` implements the `Copy` trait. Passing it by value, as
 `inspect_capacity` does, copies the small fixed-size value onto the
 function's stack frame, so the caller's original `i32` remains usable
-afterward. This is the key difference from `String`: `Copy` types
-never "move away" from their owner.
+afterward. This is the key difference from `String`: for a type that
+implements `Copy`, passing it by value automatically copies the
+value, so the original binding remains valid instead of being moved.
 
 ### Borrowing
 
@@ -73,22 +91,28 @@ The final line fails to compile because `name` was moved into
 `load_process` on the line before it. Once a `String` is moved, the
 original binding is no longer valid.
 
-Running `cargo check` on this exact snippet produces:
+Running `cargo check` on this exact snippet (added temporarily as its
+own function, then removed) produces:
 
 ```
 error[E0382]: borrow of moved value: `name`
-  --> src/main.rs:10:16
    |
- 6 |     let name = String::from("compiler");
+   |     let name = String::from("compiler");
    |         ---- move occurs because `name` has type `String`, which does not implement the `Copy` trait
- 8 |     load_process(name);
+   |     load_process(name);
    |                  ---- value moved here
-10 |     println!("{name}");
+   |     println!("{name}");
    |                ^^^^ value borrowed here after move
+   |
+note: consider changing this parameter type in function `load_process` to
+      borrow instead if owning the value isn't necessary
+   |
+   | fn load_process(name: String) {
+   |    ------------       ^^^^^^ this parameter takes ownership of the value
    |
 help: consider cloning the value if the performance cost is acceptable
    |
- 8 |     load_process(name.clone());
+   |     load_process(name.clone());
    |                      ++++++++
 ```
 
