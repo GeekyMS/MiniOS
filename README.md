@@ -36,7 +36,7 @@ introduced.
 ## Topic 1
 
 Topic 1 explores Rust ownership and memory semantics using
-process-oriented examples ([src/main.rs](src/main.rs)).
+process-oriented examples ([src/ownership.rs](src/ownership.rs)).
 
 ### `String`
 
@@ -123,7 +123,7 @@ The core message is `borrow of moved value`: the compiler tracks that
 
 This project itself never leaves that snippet uncommented — see the
 commented-out line in `string_is_moved_into_load_process` in
-[src/main.rs](src/main.rs).
+[src/ownership.rs](src/ownership.rs).
 
 ## Memory diagram
 
