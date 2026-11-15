@@ -30,26 +30,152 @@ process this follows.
 
 ## M2 — process table, linked ready queue, simulated manager
 
-**Predictions (before running `cargo run -- demo table`):**
-_(write yours here before running it)_
+Run under the architect track (see `CLAUDE.md`): no predictions or
+checkpoint questions, and no bug hunt was run. Two bugs had been planted
+in `src/manager.rs` (answer key sha256
+`27c5eda1040b98a2b840b91358344c45c5544349cc1f53d427c79e13efb26760`); they
+were fixed directly when the track changed. A hunt can still be requested
+later.
 
-**Bug hunt**
+**Result: `cargo run -- demo table`** (A, B, C, D added; B removed while
+queued; A re-queued; dispatch; preempt; C exits; C resumed):
 
-- Bugs announced: 2, one compile-time and one test-failing, both in
-  `src/manager.rs`.
-- Answer key: `.bughunt/m2.md` (sha256: 27c5eda1040b98a2b840b91358344c45c5544349cc1f53d427c79e13efb26760)
+| Step | Queue | Running | Notes |
+|---|---|---|---|
+| add A, B, C, D | 1, 2, 3, 4 | none | all Ready |
+| remove(B) while queued | 1, 3, 4 | none | removed = true |
+| resume(A) while queued | 1, 3, 4 | none | rejected (Ready to Ready is illegal) |
+| dispatch_next | 3, 4 | A | A is Running |
+| preempt | 3, 4, 1 | none | A goes to the back |
+| C exits at t=20 | 4, 1 | none | C = Exited(code 0) |
+| resume(C) | 4, 1 | none | rejected (Exited is terminal) |
 
-| Bug | Symptom | How narrowed down | Root cause | Hints used |
+## M3 — schedulers, stats, simulation driver
+
+**Tests: 86 passing at the end of this milestone** (see M4 for the current total)
+
+| Module | Tests |
+|---|---|
+| cfs | 15 |
+| manager | 16 |
+| ownership | 8 |
+| process | 13 |
+| ready_queue | 7 |
+| indexed_heap | 7 |
+| sim | 6 |
+| scheduler (Round Robin) | 5 |
+| process_table | 6 |
+| stats | 3 |
+
+**`cargo run -- demo sched`**: FIFO, jobs A=30, B=10, C=20 ms, all at t=0.
+
+| Job | CPU | Wait | Turnaround | Response |
 |---|---|---|---|---|
-| | | | | |
-| | | | | |
+| A | 30 | 0 | 30 | 0 |
+| B | 10 | 30 | 40 | 30 |
+| C | 20 | 40 | 60 | 40 |
 
-**Checkpoint answers**
+Averages: wait 23 ms, turnaround 43 ms, response 23 ms.
 
-1. _(why does Node.next need Box? what would the compiler say without it?)_
-2. _(why can't ReadyQueue store &ProcessRecord instead of ProcId? what
-   ownership problem would that create with ProcessTable?)_
-3. _(walk through remove: at each step, what does `link` borrow, and why
-   does the naive `while let Some(node) = cur` version fail?)_
-4. _(which invariant would break if Manager::remove removed from the table
-   before the queue, even briefly?)_
+**`cargo run -- demo compare`**: jobs A=30, B=10, C=20, D=5 ms, all at t=0,
+1 ms ticks, Round Robin slice 10 ms, CFS target latency 20 ms and minimum
+slice 2 ms.
+
+| Policy | Avg wait | Avg turnaround | Avg response | Finish | Preemptions |
+|---|---|---|---|---|---|
+| fifo | 32 ms | 48 ms | 32 ms | 65 ms | 0 |
+| round-robin | 27 ms | 43 ms | 15 ms | 65 ms | 3 |
+| cfs | 26 ms | 43 ms | 7 ms | 65 ms | 6 |
+
+Reading: the finish time is the same (the CPU is never idle), so the
+policies only reorder the work. CFS gives the best response and wait times
+and pays for it with the most preemptions. With real processes each
+preemption costs two signals, so slice length will start to matter.
+
+**`cargo run -- demo weights`**: three CPU hogs under CFS for 3000 ms.
+
+| Process | Weight | CPU | Share | Weight share |
+|---|---|---|---|---|
+| nice -5 | 3121 | 2092 ms | 69% | 69.7% |
+| nice 0 | 1024 | 684 ms | 22% | 22.9% |
+| nice +5 | 335 | 224 ms | 7% | 7.5% |
+
+The three vruntimes ended at 686176, 684000 and 684544 us, within 0.5% of
+each other, which is the fairness property CFS aims for.
+
+## M4 — real child processes
+
+**Tests: 116 passing** (104 unit, 12 integration tests in
+`tests/real_processes.rs` that run real `worker` processes).
+
+| Module | Tests |
+|---|---|
+| manager (18 new: 15 with `FakeExecutor`, 3 for failure paths) | 34 |
+| cfs | 15 |
+| process | 13 |
+| ownership | 8 |
+| indexed_heap | 7 |
+| ready_queue | 7 |
+| process_table | 6 |
+| sim | 6 |
+| scheduler (Round Robin) | 5 |
+| stats | 3 |
+| real_processes (integration) | 12 |
+
+**`cargo run -- demo real <fifo|rr|cfs>`**: real workers needing 300, 100
+and 200 CPU-ms, 10 ms wall-clock ticks (one run each; numbers vary a few
+ms between runs):
+
+| Policy | Avg wait | Avg turnaround | Avg response | Preemptions |
+|---|---|---|---|---|
+| fifo | 290 ms | 499 ms | 290 ms | 0 |
+| round-robin (50 ms slice) | 278 ms | 487 ms | 61 ms | 8 |
+| cfs | 287 ms | 497 ms | 18 ms | 41 |
+
+Reading: the ordering matches the simulation (CFS has the best response,
+the most preemptions; FIFO the worst response). Every worker also pays
+about 45 ms to start (spawn plus its self-stop), which is why FIFO's
+response times are large: all three are spawned before the first dispatch.
+Charged CPU is a few ms above each burst because accounting is by wall time
+in 10 ms ticks (D19).
+
+**Ctrl-C test**: SIGINT sent to a live `demo real rr` run at about 450 ms:
+the run ended as "Interrupted", all workers were killed and reaped, and no
+`worker` process remained.
+
+**Bug ledger** (everything found while building and testing; status at the
+end of this milestone):
+
+| # | Bug | Found by | Status |
+|---|---|---|---|
+| 1 | Planted M2 bug: borrow overlap in `dispatch_next` (compile error) | `cargo check` | Fixed |
+| 2 | Planted M2 bug: `preempt` left a stale `running` slot | test | Fixed |
+| 3 | vruntime rounded to 0 for heavy processes at 1 ms ticks (integer division) | reasoning before it bit | Fixed (vruntime in virtual microseconds, D15) |
+| 4 | My CFS-equals-Round-Robin test assumed a fixed slice; CFS re-divides the period when a process exits | failing test | Test was wrong; rewritten, plus a test of the real behaviour |
+| 5 | A worker that finished just before a preempt was recorded as "lost" (no exit code): its exit was reaped inside `stop`, then `resume` signalled a dead pid | flaky integration test, then isolated | Fixed in `OsExecutor`; two regression tests fail without the fix |
+| 6 | Driver restarted its timer every step, dropping the time between ticks from a process's accounting | flaky `cpu_ms >= 60` | Fixed (`charged_to_ms`) |
+| 7 | Tests used fixed sleeps and tight CPU bounds | flaky tests | Fixed: tests wait for the event (worker becomes a zombie) and allow whole-ms rounding |
+| 8 | `preempt` ignored a failed re-queue (`.ok()`), leaving a process Ready but never scheduled again | code review | Fixed: recorded as lost; new invariant I8 (Ready means queued); test fails without the fix |
+| 9 | `dispatch_next` silently returned after already popping the process off the queue | code review | Fixed: recorded as lost instead; covered by a test (this one passes with or without the fix; it guards the behaviour, it does not prove the fix) |
+| 10 | `OsExecutor` waited for a stop with a blocking `waitpid`, so one worker that never stops would freeze the scheduler | code review | Fixed: bounded wait (default 5 s, configurable); the stuck process is killed; test uses `/bin/sleep` |
+| 11 | Compiler warning: unused variable in an existing M2 test | `cargo test` | Fixed |
+| 12 | A worker occasionally never started: after its first SIGCONT it slept with 0 CPU time while the manager believed it was running (macOS can lose a SIGCONT that arrives just after the process reported a stop). About 1 in 400-700 spawns on a loaded machine | stress runs; reproduced 8 times in 3000 runs, every time with state `S`, 0:00.00 CPU, and a second SIGCONT waking it at once | Fixed: `OsExecutor::poll_exit` re-sends SIGCONT every tick to a worker that should be running (`nudge`). A deterministic test (a worker stopped behind the executor's back) fails without the fix and passes with it |
+| 13 | My new `sleep` test failed whenever several copies ran at once: its `pgrep` matched the other copies' processes (102 false failures in one run) | stress run | Test bug, fixed (unique argument per test process) |
+| 14 | A probabilistic "spawn many workers" test I wrote for #12 could not tell the fixed build from the unfixed one (0 failures either way in 3750 spawns) | A/B stress run | Removed; replaced by the deterministic test above |
+
+Process slips (not code): wrong per-module test counts in an earlier
+summary (corrected here), a leak-check pattern that also matched macOS
+`mdworker` (fixed in `CLAUDE.md`), and CPU-load helpers left running after
+a failed cleanup (killed, none remain).
+
+**How #12 was found.** First seen as 3 stalls in 45 runs right after a
+build, which suggested Spotlight indexing was starving the workers. Testing
+that: Spotlight CPU was near 0% during most stall windows, and the stalls
+tracked overall load instead. The stall was then reproduced 8 times in 3000
+runs of the two tests that wait for a worker. Each time the worker was
+sleeping with 0:00.00 CPU time and re-sending SIGCONT woke it immediately,
+which identifies a lost SIGCONT, not starvation. Verification of the fix:
+the deterministic test, and 0 failures in 300 full-suite runs with 10 copies
+running in parallel (peak load average above 9). The rate of the original
+race is too low to prove the fix statistically, so the test that forces the
+same state is the real guard.

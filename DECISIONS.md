@@ -32,13 +32,12 @@ stored in the table; invariant I5 keeps both in sync).
 ## D5. Generic queue, linked list now, heap for CFS (Raza)
 `ReadyQueue` stays a hand-written linked list with a caller-chosen key.
 A heap is wanted for CFS (min `vruntime`) and comes in that milestone.
-**Still open:** which heap (`BinaryHeap` cannot remove an arbitrary id and
-is not stable on ties; options are lazy deletion with a sequence number,
-a `BTreeSet<(key, seq, ProcId)>`, or a hand-written indexed heap).
+Decided in D12: a hand-written indexed heap.
 
 ## D6. Simplified nice-to-weight table (Raza)
 `NICE_MIN..=NICE_MAX` is -5..=5, using Linux's own weights for that slice
-(nice 0 = 1024). `vruntime` advances by `ran * 1024 / weight`.
+(nice 0 = 1024). `vruntime` advances by `ran * 1024 / weight`, in the
+units described in D15.
 Nice is validated when a process is inserted: out of range returns
 `TableError::InvalidNice` (Default: standard range check, no silent
 clamping; it surfaces as `ManagerError::Table(InvalidNice)`).
@@ -62,3 +61,115 @@ The Round Robin slice will be a configuration value on that scheduler.
 
 ## D10. Backend stays `Simulated` only (Default)
 Real child processes come in their own milestone.
+
+## D11. Classic CFS first, improvements later (Raza)
+Implement classic CFS (vruntime, weighted slices, min_vruntime). Later
+improvements, such as Linux's EEVDF (lag and virtual deadlines), would be
+added as separate policies behind the same trait and compared.
+
+## D12. Hand-written indexed heap for the CFS queue (Raza)
+`indexed_heap.rs`: a binary min-heap on `(key, seq)` plus an id-to-position
+map, so remove-by-id is O(log n) and there are no stale entries. `seq`
+makes ties break in arrival order (this is what makes CFS with equal nice
+behave like Round Robin).
+**Rejected:** `BinaryHeap` with lazy deletion (stale entries),
+`BTreeSet` (not a heap), the linked list (O(n) insert).
+
+## D13. min_vruntime clamp on enqueue (Raza)
+Whenever a process becomes Ready (new, resumed, or preempted) the CFS
+scheduler sets `vruntime = max(vruntime, min_vruntime)`. A process that was
+stopped for a long time therefore cannot come back with a tiny vruntime
+and monopolize the CPU. No sleeper bonus yet (a later improvement).
+Consequence: `Scheduler::enqueue` takes `&mut ProcessRecord` so the
+scheduler can adjust the vruntime.
+
+## D14. Round Robin and CFS parameters (Default)
+Round Robin: the slice is a constructor argument (`demo compare` uses
+10 ms). CFS: `CfsConfig { target_latency_ms: 20, min_granularity_ms: 2 }`.
+The period is `max(target_latency, n * min_granularity)`; a task's slice is
+`max(min_granularity, period * weight / total_weight)`. It is preempted when
+it has run its slice, or, after the minimum granularity, when its vruntime
+is more than a slice ahead of the leftmost queued task.
+
+## D15. vruntime is in virtual microseconds (Default, needed)
+A 1 ms tick at nice -5 adds 1024/3121 = 0.33 virtual ms, which integer
+division rounds to 0, so a heavy process's vruntime would never advance.
+`vruntime` therefore counts virtual microseconds
+(`ran_ms * 1000 * 1024 / weight`).
+
+## D16. Real processes go through an `Executor` trait (Raza)
+`executor.rs` defines `Executor` (`spawn`, `resume`, `stop`, `kill`,
+`poll_exit`, `running`). `Manager` holds an optional `Box<dyn Executor>`
+and calls it when processes change state, so the core never touches
+`std::process` (D1). A kernel version would implement the same trait.
+`Backend::External { handle }` carries only an opaque handle.
+**Rejected:** the manager returning a list of actions for the driver to
+perform (the manager's state and reality could drift apart).
+Mapping: spawn leaves the process stopped (= Ready); dispatch = resume
+(SIGCONT); preempt or suspend of a running process = stop (SIGSTOP); exit,
+kill and remove = kill (SIGKILL, idempotent). The OS-level process is
+running exactly when the manager's state is Running (invariant I7).
+
+## D17. We spawn our own `worker` binary (Raza)
+`src/bin/worker.rs` stops itself at startup (SIGSTOP), then burns CPU for
+the requested number of CPU-ms and exits with code 0. Its burst is
+measured in process CPU time, so time spent stopped does not count.
+**Rejected for now:** arbitrary commands (I/O-blocking processes).
+
+## D18. `nix` for signals, no `unsafe` (Raza)
+`nix` with features `signal`, `process`, `time`. No `unsafe` in MiniOS.
+
+## D19. Real processes are charged wall-clock time while Running (Raza)
+The driver supplies wall-clock `now_ms`/`dt_ms`; a real process is charged
+`dt_ms` for every tick it spends Running. Fine-grained accounting from OS
+CPU time can come later.
+
+## D20. Exits are detected by polling `waitpid` each tick (Raza)
+`Executor::poll_exit` is `waitpid(WNOHANG)`. No `SIGCHLD` handler for now.
+
+## D21. Clean-up rules for real processes (Default, follows from D16-D20)
+- Workers run in their own process group (a terminal Ctrl-C does not hit
+  them directly; MiniOS cleans them up).
+- `kill` is idempotent and reaps, so no zombies.
+- `OsExecutor` kills and reaps every remaining child when dropped
+  (including on panic unwinding); `Manager::shutdown` does it with
+  bookkeeping first.
+- If the executor reports that a process has vanished while the manager
+  expects it to be there (resume/stop fails), the process is marked Exited
+  with no code and no signal ("lost") rather than leaving a ghost.
+- Ctrl-C in the real-time demo is handled with the `ctrlc` crate (safe API;
+  `nix` only offers `unsafe` signal handlers). The handler only sets a
+  flag; the driver then shuts down.
+- A hard kill (`kill -9`) of MiniOS cannot clean up: stopped workers would
+  stay stopped. Leak check: `pgrep -fl 'target/(debug|release)/worker'`
+  (a bare `grep worker` also matches macOS's own `mdworker`), clean with
+  `pkill -9 -f 'target/(debug|release)/worker'`.
+
+## D22. Findings that changed the design (found by testing real processes)
+- An exit noticed while waiting for a stop is held by the executor
+  (`pending_exit`) and delivered on the next poll. `resume` on such a
+  process is a no-op that reports "running", so the manager's next tick
+  collects the real exit status instead of losing the process (D21).
+- The real-time driver charges a running process from the end of the
+  previous tick (`charged_to_ms`), not from the start of the step, so no
+  wall time between ticks is dropped.
+- Tests that involve real processes wait for events (a worker becoming a
+  zombie, a stop being reported), never for fixed sleeps.
+
+## D23. Failure handling rules (Default, from the bug review)
+- A process the manager has taken off the scheduler's queue must end up
+  Running or Exited, never Ready-but-unqueued; failures are recorded as
+  "lost" (I8: every Ready process is queued).
+- No blocking wait on a worker without a timeout (`OsExecutor` stop
+  timeout, default 5 s); a worker that misses it is killed and reported as
+  an error.
+
+## D24. Running workers are nudged with SIGCONT every tick (Default, from bug #12)
+macOS can lose a SIGCONT sent just after a process reports a stop, leaving
+a worker asleep with 0 CPU while the manager believes it runs. SIGCONT is
+idempotent, so `OsExecutor::poll_exit` re-sends it every tick to a process
+that should be running (a lost one costs at most one tick). Code that waits
+on a worker without polling can call `OsExecutor::nudge`. Caveat for later:
+if arbitrary programs are ever scheduled (D17), a spurious SIGCONT can
+interrupt a blocking system call with EINTR in a program that installed
+signal handlers.

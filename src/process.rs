@@ -1,5 +1,7 @@
 use std::fmt;
 
+use crate::executor::ExecHandle;
+
 /// MiniOS's own process ID. Stable and never reused, unlike a host PID
 /// (which the OS is free to recycle once a child is reaped). Kept as a
 /// distinct type so the two can never be silently mixed up.
@@ -53,7 +55,10 @@ impl std::error::Error for TransitionError {}
 
 #[derive(Debug)]
 pub enum Backend {
+    /// A pretend process: the manager counts its burst down itself.
     Simulated { burst_ms: u64, remaining_ms: u64 },
+    /// A real process outside MiniOS, reached through the `Executor`.
+    External { handle: ExecHandle },
 }
 
 pub const NICE_MIN: i8 = -5;
@@ -62,6 +67,9 @@ pub const NICE_MAX: i8 = 5;
 /// `NICE_0_WEIGHT / weight`, so a nice-0 process's vruntime equals its
 /// CPU time.
 pub const NICE_0_WEIGHT: u32 = 1024;
+/// `vruntime` is counted in virtual microseconds, not ms: at a 1 ms tick a
+/// heavy process would otherwise round its vruntime increment down to 0.
+pub const VRUNTIME_PER_MS: u64 = 1000;
 
 // WHY: a narrow slice of Linux's 40-entry table (each nice step is about
 // x1.25 in weight, nice 0 = 1024) rather than the whole thing. MiniOS only

@@ -1,8 +1,14 @@
 // MiniOS binary entry point. Grows into the local demo runner and REPL
 // across the milestones; for now it just dispatches `demo <name>`.
+use minios::cfs::CfsScheduler;
 use minios::manager::{Manager, TickOutcome};
+use minios::os_executor::OsExecutor;
 use minios::process::{Backend, ExitInfo};
+use minios::realtime::{RealtimeDriver, RunEnd};
+use minios::scheduler::{FifoScheduler, RoundRobinScheduler, Scheduler};
 use minios::sim::Sim;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -14,8 +20,12 @@ fn main() {
     {
         ["demo", "table"] => demo_table(),
         ["demo", "sched"] => demo_sched(),
+        ["demo", "compare"] => demo_compare(),
+        ["demo", "weights"] => demo_weights(),
+        ["demo", "real"] => demo_real("cfs"),
+        ["demo", "real", policy] => demo_real(policy),
         _ => {
-            eprintln!("usage: minios demo <table|sched>");
+            eprintln!("usage: minios demo <table|sched|compare|weights|real [fifo|rr|cfs]>");
             std::process::exit(1);
         }
     }
@@ -120,4 +130,148 @@ fn demo_sched() {
         "avg wait={}ms turnaround={}ms response={}ms",
         m.avg_wait_ms, m.avg_turnaround_ms, m.avg_response_ms
     );
+}
+
+/// Runs the same jobs under FIFO, Round Robin and CFS and prints the
+/// metrics side by side.
+fn demo_compare() {
+    let jobs = [("A", 30), ("B", 10), ("C", 20), ("D", 5)];
+    let policies: Vec<Box<dyn Scheduler>> = vec![
+        Box::new(FifoScheduler::new()),
+        Box::new(RoundRobinScheduler::new(10)),
+        Box::new(CfsScheduler::default()),
+    ];
+
+    println!("jobs (all arrive at t=0): {jobs:?}\n");
+    println!(
+        "{:<12} {:>9} {:>11} {:>9} {:>9} {:>10}",
+        "policy", "avg wait", "turnaround", "response", "finish", "preempts"
+    );
+    for sched in policies {
+        let mut sim = Sim::new(Manager::with_scheduler(sched), 1);
+        for (name, burst) in jobs {
+            sim.spawn(name, 0, burst).unwrap();
+        }
+        let mut preempts = 0;
+        while !sim.manager().is_idle() {
+            if let TickOutcome::Preempted(_) = sim.step().unwrap() {
+                preempts += 1;
+            }
+        }
+        let m = sim.metrics();
+        println!(
+            "{:<12} {:>7}ms {:>9}ms {:>7}ms {:>7}ms {:>10}",
+            sim.manager().scheduler_name(),
+            m.avg_wait_ms,
+            m.avg_turnaround_ms,
+            m.avg_response_ms,
+            sim.now_ms(),
+            preempts
+        );
+    }
+}
+
+/// Two CPU hogs with different nice values under CFS: CPU share should
+/// follow the weights.
+fn demo_weights() {
+    let mut sim = Sim::new(
+        Manager::with_scheduler(Box::new(CfsScheduler::default())),
+        1,
+    );
+    let heavy = sim.spawn("nice -5", -5, 1_000_000).unwrap();
+    let mid = sim.spawn("nice  0", 0, 1_000_000).unwrap();
+    let light = sim.spawn("nice +5", 5, 1_000_000).unwrap();
+    for _ in 0..3_000 {
+        sim.step().unwrap();
+    }
+    println!("after {} ms of CPU under CFS:", sim.now_ms());
+    for id in [heavy, mid, light] {
+        let r = sim.manager().record(id).unwrap();
+        let cpu = sim.manager().stats(id).unwrap().cpu_ms;
+        println!(
+            "  {:<8} weight={:>4}  cpu={:>4}ms ({:>2}%)  vruntime={}us",
+            r.name,
+            r.weight,
+            cpu,
+            cpu * 100 / sim.now_ms(),
+            r.vruntime
+        );
+    }
+}
+
+/// Runs real `worker` processes under a scheduling policy, in wall-clock
+/// time. Ctrl-C stops the run and kills the workers cleanly.
+fn demo_real(policy: &str) {
+    let sched: Box<dyn Scheduler> = match policy {
+        "fifo" => Box::new(FifoScheduler::new()),
+        "rr" => Box::new(RoundRobinScheduler::new(50)),
+        "cfs" => Box::new(CfsScheduler::default()),
+        other => {
+            eprintln!("unknown policy {other:?}; use fifo, rr or cfs");
+            std::process::exit(1);
+        }
+    };
+    let worker = match OsExecutor::locate_worker() {
+        Ok(path) => path,
+        Err(e) => {
+            eprintln!("{e}");
+            std::process::exit(1);
+        }
+    };
+
+    // The handler only sets a flag; the driver notices it, kills every
+    // worker, and returns normally.
+    let stop = Arc::new(AtomicBool::new(false));
+    let flag = Arc::clone(&stop);
+    ctrlc::set_handler(move || flag.store(true, Ordering::SeqCst)).expect("install Ctrl-C handler");
+
+    let exec = OsExecutor::new(worker);
+    let manager = Manager::with_executor(sched, Box::new(exec.clone()));
+    let mut driver = RealtimeDriver::new(manager, 10);
+    println!(
+        "scheduler: {}  (real processes, 10 ms ticks)",
+        driver.manager().scheduler_name()
+    );
+
+    let jobs = [("A", 0, 300), ("B", 0, 100), ("C", 0, 200)];
+    for (name, nice, burst) in jobs {
+        let id = driver.spawn_worker(name, nice, burst).unwrap();
+        println!("  spawned {name} (id {id}, needs {burst} cpu-ms)");
+    }
+    println!("  worker pids: {:?}\n", exec.pids());
+
+    let mut preempts = 0;
+    let end = loop {
+        if driver.manager().is_idle() {
+            break RunEnd::Finished;
+        }
+        if stop.load(Ordering::SeqCst) {
+            let now = driver.now_ms();
+            driver.manager_mut().shutdown(now);
+            break RunEnd::Interrupted;
+        }
+        match driver.step().unwrap() {
+            TickOutcome::Exited(id) => println!("t={:>4}ms  {id} exited", driver.now_ms()),
+            TickOutcome::Preempted(_) => preempts += 1,
+            _ => {}
+        }
+    };
+
+    println!("\nfinished: {end:?}, {preempts} preemptions");
+    let m = driver.metrics();
+    println!(
+        "{:<4} {:>5} {:>5} {:>11} {:>9}",
+        "name", "cpu", "wait", "turnaround", "response"
+    );
+    for p in &m.procs {
+        println!(
+            "{:<4} {:>5} {:>5} {:>11} {:>9}",
+            p.name, p.cpu_ms, p.wait_ms, p.turnaround_ms, p.response_ms
+        );
+    }
+    println!(
+        "avg wait={}ms turnaround={}ms response={}ms",
+        m.avg_wait_ms, m.avg_turnaround_ms, m.avg_response_ms
+    );
+    println!("workers still tracked: {:?} (should be empty)", exec.pids());
 }
