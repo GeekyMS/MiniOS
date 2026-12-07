@@ -173,3 +173,42 @@ on a worker without polling can call `OsExecutor::nudge`. Caveat for later:
 if arbitrary programs are ever scheduled (D17), a spurious SIGCONT can
 interrupt a blocking system call with EINTR in a program that installed
 signal handlers.
+
+---
+
+# Part 2: MiniOS on bare metal (Raspberry Pi)
+
+## D25. Target board: Raspberry Pi 3B or 4 (Raza)
+Whichever is easier to get. Both are 64-bit ARM (aarch64) and well
+documented for bare-metal work. Because it is not settled which one, the
+board-specific code (addresses, interrupt controller) must be easy to swap.
+**Rejected:** Pi 5 (peripherals behind the RP1 chip, few bare-metal guides,
+no QEMU emulation).
+
+## D26. QEMU first, real hardware after (Raza)
+Development runs in QEMU on the Mac. Milestones are demoed on the real Pi
+once it is available. **Rejected:** hardware only (an SD-card swap per
+build, debugging blind without a serial cable).
+
+## D27. Scope: kernel plus a real OS, expandable (Raza)
+Target is Level 1 (boot, console, exceptions, timer interrupt, kernel
+threads on the existing schedulers) and Level 2 (user mode, per-process
+address spaces, syscalls, loaded programs, a shell). Level 3 items
+(filesystem on SD, multicore, signals, framebuffer, ...) are added as they
+come. **Rejected:** stopping at a kernel-only Level 1.
+
+## D28. Keep the userspace MiniOS (Raza)
+The simulated and real-process drivers stay as the host test harness for
+the shared scheduler core. Parts of them may be ported to bare metal
+later. **Rejected:** retiring it.
+
+## D29. Cargo workspace with a `no_std` core (Raza)
+Three crates: `minios-core` (`no_std` + `alloc`: the scheduler core),
+`minios-host` (today's `sim`, `realtime`, `os_executor`, worker, CLI) and
+`kernel` (bare-metal aarch64). The compiler now enforces the rule that the
+core never touches `std`. **Rejected:** one crate with feature flags.
+
+## D30. Rust, written from scratch (Raza)
+Public Rust-on-Pi tutorials are used only as a reference for hardware
+details (boot, UART, registers). **Rejected:** forking a teaching kernel
+(Rust tutorial kernels, or xv6 in C).
