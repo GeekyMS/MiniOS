@@ -190,3 +190,24 @@ tick.
 
 `minios-core` and `kernel` build for `aarch64-unknown-none-softfloat`. No
 `worker` process was left behind.
+
+## B1 — first boot
+
+**Tests: 132 passing** (the 122 from B0 plus 10 that boot the kernel in
+QEMU). Prints "hello from MiniOS" on the emulated Pi 3B and Pi 4.
+
+**Do the tests catch a missing defense?** Each defense was removed in a
+scratch copy and the tests run again:
+
+| Removed | Caught |
+|---|---|
+| Floating point switched off | Yes |
+| Extra cores stopped | Yes |
+| Privilege level check | Yes |
+| Board check | Not at first: the kernel faulted silently anyway. Yes after adding a Pi 3 kernel on a Pi 4 |
+| Stop on crash | Yes |
+| `unsafe` ban outside hardware modules | Yes |
+| Test exit blocked in release | Yes |
+
+Not checked: zeroing of `.bss` (QEMU memory starts as zero, so a test could
+not tell), and anything on real hardware.

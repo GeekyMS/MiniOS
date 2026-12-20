@@ -3,9 +3,19 @@ name = "kernel"
 version.workspace = true
 edition.workspace = true
 
-# Only our own core, by decision (D43).
+# Only our own core, by decision (D43). Not used until B3: it needs a heap.
 [dependencies]
 minios-core = { path = "../minios-core" }
+
+[features]
+# Build for the Pi 4. Without it the kernel is for the Pi 3.
+pi4 = []
+# Test builds only (D49). Any of these refuses to compile in release.
+qemu-test = []
+test-selfcheck = ["qemu-test"]
+test-panic = ["qemu-test"]
+test-fault = ["qemu-test"]
+test-cores = ["qemu-test"]
 
 [lints.rust]
 unsafe_op_in_unsafe_fn = "deny"

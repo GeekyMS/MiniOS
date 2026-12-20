@@ -1,0 +1,6 @@
+[alias]
+# Boots the kernel in QEMU. Quit with Ctrl-C.
+kernel = "run -p kernel --target aarch64-unknown-none-softfloat"
+
+[target.aarch64-unknown-none-softfloat]
+runner = "kernel/run-qemu.sh"

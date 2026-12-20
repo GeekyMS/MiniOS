@@ -1,0 +1,18 @@
+//! Checks the state `boot.s` promises, then leaves QEMU (test builds only).
+use crate::arch;
+use crate::console::println;
+
+pub fn run() -> ! {
+    let checks = [
+        ("kernel runs at EL1", arch::current_el() == 1),
+        ("interrupts are masked", arch::daif() == 0xf << 6),
+        ("floating point is off", (arch::cpacr() >> 20) & 3 == 0),
+        ("MMU is off until B3", arch::sctlr() & 1 == 0),
+    ];
+    let mut failed = 0;
+    for (name, ok) in checks {
+        println!("{} {name}", if ok { "ok  " } else { "FAIL" });
+        failed += u64::from(!ok);
+    }
+    arch::qemu::exit(failed)
+}

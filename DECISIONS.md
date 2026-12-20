@@ -295,3 +295,35 @@ Programs may still use floating point. **Rejected:** allowing it.
   `minios-host/tests/scheduling.rs`, with the same checks.
 - `FakeExecutor` is compiled for tests only, so it never reaches the kernel.
 - Release builds keep integer overflow checks on.
+
+# B1: first boot
+
+## D46. Pi 3B first, then check the Pi 4 (Raza)
+Likely the board Raza will get; QEMU support is older and better tested.
+**Rejected:** Pi 4 first. The board is chosen when building (feature `pi4`,
+otherwise Pi 3), and the kernel stops if the processor does not match, since
+the two boards have hardware at different addresses (Default).
+
+## D47. `unsafe` only in the hardware modules (Raza)
+Only `kernel/src/arch` (processor) and `kernel/src/board` (board) may use
+it. The compiler refuses it in every other module. **Rejected:** `unsafe`
+anywhere with a comment.
+
+## D48. A kernel crash stops the machine (Raza)
+It prints the error over serial, then stays stopped. **Rejected:** reboot,
+which gives an attacker unlimited retries.
+
+## D49. Kernel tests report through a QEMU exit, test builds only (Raza)
+Semihosting is a debugging back door, so a release build with a test feature
+does not compile, and a test checks that the release kernel contains no such
+instruction. **Rejected:** relying only on printed text.
+
+## D50. Boot details (Default)
+- The kernel continues only on core 0, at EL2, on the processor it was built
+  for. Anything else stops silently, because on the wrong board the serial
+  port is not where the kernel expects it.
+- Until B2 every processor exception stops the machine without a message.
+- Floating point is also switched off in the processor, so D44 does not rest
+  on the compiler alone.
+- The kernel tests are in `minios-host/tests/kernel_boot.rs`, so `cargo test`
+  needs QEMU and the `llvm-tools` component.

@@ -152,9 +152,25 @@ detail.
 
 - `minios-core/`: the scheduler core, shared by the Mac version and the kernel
 - `minios-host/`: runs the core on a Mac (simulator, real processes, demos)
-- `kernel/`: the bare-metal Raspberry Pi kernel (empty until B1)
+- `kernel/`: the bare-metal Raspberry Pi kernel (boots in QEMU)
 
 See [PLAN.md](PLAN.md) and [SECURITY.md](SECURITY.md).
+
+## Boot the kernel
+
+Needs `qemu-system-aarch64` (`brew install qemu`) and:
+
+```bash
+rustup target add aarch64-unknown-none-softfloat
+rustup component add llvm-tools
+```
+
+```bash
+cargo kernel                                          # Raspberry Pi 3
+MINIOS_MACHINE=raspi4b cargo kernel --features pi4    # Raspberry Pi 4
+```
+
+The kernel stops when it is done; press Ctrl-C to leave QEMU.
 
 ## Build & test
 
