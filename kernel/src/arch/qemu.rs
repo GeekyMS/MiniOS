@@ -3,6 +3,10 @@
 #[cfg(not(debug_assertions))]
 compile_error!("test features must not be used in a release build (D49)");
 
+#[cfg_attr(
+    not(any(feature = "test-selfcheck", feature = "test-registers")),
+    allow(dead_code)
+)]
 pub fn exit(code: u64) -> ! {
     const SYS_EXIT: u64 = 0x18;
     const APPLICATION_EXIT: u64 = 0x2_0026;

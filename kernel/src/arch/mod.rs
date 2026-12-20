@@ -4,11 +4,98 @@ use core::arch::{asm, global_asm};
 
 #[cfg(feature = "qemu-test")]
 pub mod qemu;
+#[cfg(feature = "qemu-test")]
+pub mod sabotage;
+#[cfg(not(feature = "pi4"))]
+pub mod timer;
 
 global_asm!(include_str!("boot.s"));
+global_asm!(include_str!("vectors.s"));
 
 unsafe extern "C" {
     fn __park() -> !;
+    fn __vectors();
+}
+
+/// The processor's state when something went wrong. Filled in by
+/// `vectors.s`, which depends on this exact layout.
+#[repr(C)]
+pub struct Fault {
+    /// Registers x0 to x30.
+    pub x: [u64; 31],
+    pub sp: u64,
+    /// Where it happened.
+    pub pc: u64,
+    pub flags: u64,
+    /// Why it happened, as the processor encodes it.
+    pub syndrome: u64,
+    /// The memory address involved, if any.
+    pub address: u64,
+    /// Which of the 16 vectors was taken.
+    pub vector: u64,
+}
+
+impl Fault {
+    pub fn kind(&self) -> &'static str {
+        match (self.vector, (self.syndrome >> 26) & 0x3f) {
+            (4, 0x00) => "unknown or forbidden instruction",
+            (4, 0x07) => "floating point in the kernel",
+            (4, 0x0e) => "illegal processor state",
+            (4, 0x21) => "ran code at a bad address",
+            (4, 0x22) => "misaligned code address",
+            (4, 0x25) => "bad memory access",
+            (4, 0x26) => "misaligned stack",
+            (4, 0x3c) => "breakpoint",
+            (4, _) => "unexpected exception",
+            (7, _) => "hardware memory error",
+            _ => "exception of a kind that should never happen",
+        }
+    }
+}
+
+/// Called by `vectors.s`, on the emergency stack, with interrupts masked.
+#[unsafe(no_mangle)]
+extern "C" fn rust_fault(fault: &Fault) -> ! {
+    crate::crash::on_fault(fault)
+}
+
+/// Called by `vectors.s` for every interrupt, with interrupts masked.
+#[cfg(not(feature = "pi4"))]
+#[unsafe(no_mangle)]
+extern "C" fn rust_irq() {
+    crate::interrupts::handle()
+}
+
+/// Never enabled on this board (D54), so getting here is a bug.
+#[cfg(feature = "pi4")]
+#[unsafe(no_mangle)]
+extern "C" fn rust_irq() {
+    panic!("interrupt on a board without interrupt support")
+}
+
+/// From now on faults are reported. Needs a working serial port.
+pub fn enable_fault_reports() {
+    // SAFETY: `__vectors` is a valid, aligned vector table that never goes
+    // away.
+    unsafe {
+        asm!("msr vbar_el1, {}", "isb", in(reg) __vectors as *const () as u64,
+             options(nostack));
+    }
+}
+
+/// Lets interrupts and hardware memory errors through.
+#[cfg(not(feature = "pi4"))]
+pub fn enable_interrupts() {
+    // SAFETY: the handlers save and restore everything they use. Data they
+    // share with other code is only reached through atomics.
+    unsafe { asm!("msr daifclr, #0x6", options(nostack)) };
+}
+
+/// Sleeps until the next interrupt.
+#[cfg(not(feature = "pi4"))]
+pub fn wait_for_interrupt() {
+    // SAFETY: only pauses the core.
+    unsafe { asm!("wfi", options(nostack, preserves_flags)) };
 }
 
 /// Called by `boot.s` on core 0, at EL1, with a stack and zeroed `.bss`.
@@ -43,6 +130,9 @@ macro_rules! read_register {
     };
 }
 
+#[cfg(not(feature = "pi4"))]
+use read_register;
+
 read_register!(midr, "midr_el1");
 read_register!(current_el_raw, "CurrentEL");
 #[cfg(feature = "test-selfcheck")]
@@ -60,35 +150,4 @@ pub fn current_el() -> u64 {
 /// Which processor model this is, such as 0xD03 for the Cortex-A53.
 pub fn cpu_part() -> u64 {
     (midr() >> 4) & 0xfff
-}
-
-/// Uses a floating-point instruction, which the kernel forbids itself.
-#[cfg(feature = "test-fault")]
-pub fn use_floating_point() {
-    // SAFETY: expected to trap into the parking vectors. If it does not, it
-    // only clears d0, which no code in this soft-float kernel uses.
-    unsafe {
-        asm!(
-            ".arch_extension fp",
-            "fmov d0, xzr",
-            options(nomem, nostack)
-        );
-    }
-}
-
-/// Makes the firmware send cores 1-3 into `_start`, as a misbehaving
-/// firmware would.
-#[cfg(feature = "test-cores")]
-pub fn wake_other_cores() {
-    unsafe extern "C" {
-        fn _start();
-    }
-    for core in 1..4 {
-        let slot = core::ptr::without_provenance_mut::<u64>(0xd8 + 8 * core);
-        // SAFETY: the firmware's wait loop reads each core's start address
-        // from this slot; nothing else uses it.
-        unsafe { slot.write_volatile(_start as *const () as u64) };
-    }
-    // SAFETY: wakes cores waiting in `wfe`, touches no memory of ours.
-    unsafe { asm!("dsb sy", "sev", options(nostack)) };
 }

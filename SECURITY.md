@@ -5,8 +5,8 @@ from the start (D31). This file records what we defend against, how, and
 where each defense gets built. Read it before every milestone and update it
 in the same commit as the code.
 
-**Status: B1 done. The kernel boots and stops, and runs no programs yet, so
-most defenses are still planned.** Nothing here counts as a defense until a
+**Status: B2 done. The kernel handles interrupts and faults, and runs no
+programs yet, so most defenses are still planned.** Nothing here counts as a defense until a
 test attacks it and the attack fails.
 
 Hardware facts below were written from general knowledge of the boards.
@@ -37,7 +37,7 @@ Status: Planned, Partial, Tested, or Gap (known, not defended).
 | A1 | Buffer overflow, use-after-free, double free in the kernel | Safe Rust; `unsafe` only in small reviewed modules | All | Partial: the compiler forbids `unsafe` in the core, and in the kernel outside `arch` and `board`. Assembly and those two modules rely on review |
 | A2 | Injecting code and running it | No memory is both writable and executable (W^X) | B3, B5 | Planned |
 | A3 | Tricking the kernel into running user memory | User pages never executable by the kernel (PXN) | B3, B5 | Planned |
-| A4 | Stack overflow into nearby memory | Unmapped guard page under every stack | B3, B4 | Planned. Until B3 a kernel stack overflow is not detected |
+| A4 | Stack overflow into nearby memory | Unmapped guard page under every stack | B3, B4 | Planned. The emergency stack is in place, but until B3 a kernel stack overflow is not detected |
 | A5 | Return/jump-oriented programming (reusing existing code) | Reduced by A1 and address randomization. The Pi 3/4 CPUs have no pointer authentication or branch target checks | B5+ | Planned, partial at best |
 | A6 | Guessing addresses | Random program layout (ASLR), seeded by the hardware random number generator | B5+ | Planned |
 | A7 | Reading leftover data from freed memory | Pages zeroed before they are given to a program | B3 | Planned |
@@ -49,7 +49,7 @@ Status: Planned, Partial, Tested, or Gap (known, not defended).
 | B-1 | Bad pointer passed to a syscall | One checked copy-in/copy-out path, using the CPU's unprivileged load/store instructions. These CPUs lack PAN, which would block accidental access in hardware | B5 | Planned |
 | B-2 | Changing an argument after it was checked (TOCTOU) | Copy into the kernel once, then check and use only the copy | B5 | Planned |
 | B-3 | Malformed syscall arguments | Parsed into typed values at the boundary; fuzzed | B5 | Planned |
-| B-4 | Crashing the kernel through a panic | No panic reachable from user input: return errors, kill only the offender | B4, B5 | Partial: no explicit crash points left in the core; a kernel crash stops the machine for good (tested). Running out of memory still crashes |
+| B-4 | Crashing the kernel through a panic | No panic reachable from user input: return errors, kill only the offender | B4, B5 | Partial: no explicit crash points left in the core; a kernel crash or fault stops the machine for good (tested). Running out of memory still crashes |
 | B-5 | Kernel data leaking out (addresses, registers, padding) | Registers cleared on return to user mode; no kernel addresses shown to programs | B2, B5 | Planned |
 | B-6 | Races in the kernel | Clear lock ownership, invariant checks; matters more with multicore | B4 | Planned |
 
@@ -95,11 +95,20 @@ removed. All of this has run in QEMU only, not yet on a real Pi.
 | Floating point used in the kernel | The processor refuses it (D44) |
 | Debug exit left in a real kernel | Does not compile; the finished image is also scanned (D49) |
 
-Also set, not tested by an attack: the kernel cannot call back up to the
-more privileged EL2.
+## Interrupts and faults (B2)
 
-Known gap: the crash message shows source file names and line numbers over
-serial. Fine for development, to be revisited before any real use.
+| Attack or fault | Defense |
+|---|---|
+| Kernel uses a bad address or a destroyed stack | Reported from a separate emergency stack, then stops |
+| Crash report helps an attacker | Release builds print only the kind of crash (D52); the finished image is scanned |
+| Kernel calls up to EL2 or the firmware at EL3 | Both end in code that stops the core. The processor cannot switch off calls to EL2 here, so they are caught instead |
+| Constant input (every byte value) | Fixed buffer that drops the extra (D53); bounded work per interrupt and per loop |
+| Control codes sent to the watching terminal | Only printable characters are echoed |
+| Typed input left in memory | Wiped from the input buffer once read |
+| Interrupt handler corrupts the interrupted code | All registers restored, checked by a test |
+
+Not tested: an interrupt from an unexpected device, garbled serial input,
+and the Pi 4, which has no interrupts yet (D54).
 
 ## The GPU and DMA path (D38)
 

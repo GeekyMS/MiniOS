@@ -211,3 +211,18 @@ scratch copy and the tests run again:
 
 Not checked: zeroing of `.bss` (QEMU memory starts as zero, so a test could
 not tell), and anything on real hardware.
+
+## B2 — interrupts
+
+**Tests: 141 passing** (4 for the input buffer, 15 that boot the kernel, the
+other 122 unchanged).
+
+| # | Found | By | Status |
+|---|---|---|---|
+| 1 | Constant input stalled the kernel: the main loop read until the buffer was empty, which never happened (2 of 3 runs) | flood test | Fixed: bounded; 5 of 5 runs pass |
+| 2 | Calls to EL2 were believed to be switched off. The processor ignores that setting here and they do reach EL2, where they are stopped | test expecting a report | Comment and docs corrected, test added |
+| 3 | No test noticed an interrupt handler corrupting a register | breaking it on purpose | Test added, catches it |
+
+Each of these was also broken on purpose and caught: emergency stack,
+firmware calls, EL2 vectors, fault reports, timer re-arming, timer speed,
+echo filtering, full-buffer check, wiping of read input, release reports.

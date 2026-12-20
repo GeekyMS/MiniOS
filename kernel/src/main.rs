@@ -15,10 +15,20 @@ mod board;
 mod console;
 #[cfg(target_os = "none")]
 #[forbid(unsafe_code)]
-mod kmain;
+mod crash;
+#[cfg(all(target_os = "none", not(feature = "pi4")))]
+#[forbid(unsafe_code)]
+mod interrupts;
 #[cfg(target_os = "none")]
 #[forbid(unsafe_code)]
-mod panic;
+mod kmain;
+// Also built on the Mac, where its tests run.
+#[cfg(any(test, all(target_os = "none", not(feature = "pi4"))))]
+#[forbid(unsafe_code)]
+mod ring;
+#[cfg(all(target_os = "none", feature = "qemu-test"))]
+#[forbid(unsafe_code)]
+mod sabotage;
 #[cfg(all(target_os = "none", feature = "test-selfcheck"))]
 #[forbid(unsafe_code)]
 mod selfcheck;

@@ -1,4 +1,5 @@
-//! The PL011 serial port on GPIO pins 14 and 15. Output only until B2.
+//! The PL011 serial port on GPIO pins 14 and 15. Input needs interrupts, so
+//! it is on only where those are supported (D54).
 use core::ptr::{read_volatile, write_volatile};
 
 use super::chosen::PERIPHERALS;
@@ -11,6 +12,8 @@ const IBRD: usize = UART + 0x24;
 const FBRD: usize = UART + 0x28;
 const LCRH: usize = UART + 0x2c;
 const CR: usize = UART + 0x30;
+#[cfg(not(feature = "pi4"))]
+const FR_RX_EMPTY: u32 = 1 << 4;
 const IMSC: usize = UART + 0x38;
 const ICR: usize = UART + 0x44;
 
@@ -53,6 +56,61 @@ pub fn init() {
     write(CR, (1 << 8) | 1); // transmit only
 }
 
+/// Starts listening. Each arrival raises an interrupt.
+#[cfg(not(feature = "pi4"))]
+pub fn enable_input() {
+    const GPPUD: usize = PERIPHERALS + 0x20_0094;
+    const GPPUDCLK0: usize = PERIPHERALS + 0x20_0098;
+    // Pull the input pin up, so that an unconnected cable does not look like
+    // endless input. The delays (at least 150 cycles) are the hardware's.
+    write(GPPUD, 2);
+    pause();
+    write(GPPUDCLK0, 1 << 15);
+    pause();
+    write(GPPUD, 0);
+    write(GPPUDCLK0, 0);
+
+    write(IMSC, (1 << 4) | (1 << 6)); // data waiting, or line gone quiet
+    write(CR, (1 << 9) | (1 << 8) | 1);
+}
+
+#[cfg(not(feature = "pi4"))]
+fn pause() {
+    for _ in 0..200 {
+        read(FR);
+    }
+}
+
+/// What one interrupt's worth of input contained.
+#[cfg(not(feature = "pi4"))]
+pub enum Received {
+    Byte(u8),
+    /// Garbled on the line, so not usable.
+    Bad,
+    /// The port itself ran out of room and lost input before this byte.
+    AfterLoss(u8),
+}
+
+/// Hands over what has arrived.
+#[cfg(not(feature = "pi4"))]
+pub fn receive(mut take: impl FnMut(Received)) {
+    // Bounded, so that constant input cannot keep us in the handler. If some
+    // is left the port raises the interrupt again.
+    for _ in 0..32 {
+        if read(FR) & FR_RX_EMPTY != 0 {
+            break;
+        }
+        let word = read(DR);
+        let byte = word as u8;
+        take(match (word >> 8) & 0xf {
+            0 => Received::Byte(byte),
+            8 => Received::AfterLoss(byte),
+            _ => Received::Bad,
+        });
+    }
+    write(ICR, 0x780); // the line error flags
+}
+
 /// Sends one byte, or drops it if the port is stuck.
 pub fn send(byte: u8) {
     if wait_while(FR_TX_FULL) {
@@ -63,4 +121,10 @@ pub fn send(byte: u8) {
 /// Waits until everything has been sent.
 pub fn flush() {
     wait_while(FR_BUSY);
+}
+
+/// Reads an address where this board has no memory or device.
+#[cfg(feature = "test-bad-address")]
+pub fn touch_nothing() {
+    read(0x9000_0000);
 }

@@ -327,3 +327,32 @@ instruction. **Rejected:** relying only on printed text.
   on the compiler alone.
 - The kernel tests are in `minios-host/tests/kernel_boot.rs`, so `cargo test`
   needs QEMU and the `llvm-tools` component.
+
+# B2: interrupts
+
+## D51. The timer ticks every 10 ms, adjustable (Raza)
+`TICK_MS` in `kernel/src/arch/timer.rs`. The CFS settings assume finer ticks
+and get tuned in B4. **Rejected:** 1 ms (more overhead).
+
+## D52. Full crash reports in development, basics in release (Raza)
+A release kernel says only what kind of crash it was: no registers, memory
+addresses, messages or source locations, since those help an attacker.
+**Rejected:** everything, always.
+
+## D53. Typed input goes into a fixed-size buffer (Raza)
+When it is full, new input is dropped and counted. **Rejected:** a growing
+buffer, which lets input use up memory. The size of 256 bytes is a Default.
+
+## D54. Interrupts on the Pi 3 only for now (Raza)
+The Pi 4 has a different interrupt controller. It still boots, without
+interrupts, and gets them only if Raza ends up with one.
+
+## D55. Interrupt details (Default)
+- Only the timer and the serial port are switched on. An interrupt from
+  anything else is treated as a bug and stops the kernel.
+- Crash reports run on their own emergency stack, since a broken stack may
+  be the cause.
+- Only printable characters are echoed, because control codes can make the
+  terminal on the other end misbehave.
+- Work done per interrupt and per pass of the main loop is bounded, so
+  constant input cannot take over the kernel (found by testing).

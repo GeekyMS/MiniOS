@@ -1,4 +1,5 @@
 //! Checks the state `boot.s` promises, then leaves QEMU (test builds only).
+//! Runs before interrupts are turned on.
 use crate::arch;
 use crate::console::println;
 

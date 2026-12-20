@@ -170,7 +170,8 @@ cargo kernel                                          # Raspberry Pi 3
 MINIOS_MACHINE=raspi4b cargo kernel --features pi4    # Raspberry Pi 4
 ```
 
-The kernel stops when it is done; press Ctrl-C to leave QEMU.
+On the Pi 3 it shows a timer and echoes what you type. Press Ctrl-C to leave
+QEMU.
 
 ## Build & test
 

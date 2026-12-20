@@ -1,5 +1,7 @@
 //! Board-specific code: addresses and devices. One of the two places where
 //! `unsafe` is allowed (D47).
+#[cfg(not(feature = "pi4"))]
+pub mod interrupts;
 pub mod uart;
 
 #[cfg(not(feature = "pi4"))]

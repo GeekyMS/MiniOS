@@ -1,9 +1,11 @@
 //! Builds the kernel and boots it in QEMU. Needs `qemu-system-aarch64`, the
 //! `aarch64-unknown-none-softfloat` target and the `llvm-tools` component.
 use std::fs;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{self, BufRead, BufReader, Write};
+use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{Receiver, channel};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -90,22 +92,36 @@ impl Kernel {
 }
 
 /// A running QEMU. Killed when dropped, so a failed test leaves nothing.
+/// Everything the kernel prints is logged to `serial`; `socket` is for typing.
 struct Qemu {
     child: Child,
     monitor: ChildStdin,
     replies: Receiver<String>,
     serial: PathBuf,
+    socket: PathBuf,
 }
 
 impl Qemu {
     fn boot(machine: &str, kernel: &Path) -> Self {
         let serial = kernel.with_extension(format!("{machine}.serial"));
         let _ = fs::remove_file(&serial);
+        // Socket paths have a small length limit, so not in `target`.
+        static NEXT: AtomicU32 = AtomicU32::new(0);
+        let socket = std::env::temp_dir().join(format!(
+            "minios-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
         let mut child = Command::new("qemu-system-aarch64")
             .args(["-M", machine, "-display", "none", "-monitor", "stdio"])
             .arg("-semihosting")
-            .arg("-serial")
-            .arg(format!("file:{}", serial.display()))
+            .arg("-chardev")
+            .arg(format!(
+                "socket,id=s,path={},server=on,wait=off,logfile={}",
+                socket.display(),
+                serial.display()
+            ))
+            .args(["-serial", "chardev:s"])
             .arg("-kernel")
             .arg(kernel)
             .stdin(Stdio::piped())
@@ -127,11 +143,21 @@ impl Qemu {
             monitor,
             replies,
             serial,
+            socket,
         }
     }
 
     fn output(&self) -> String {
         String::from_utf8_lossy(&fs::read(&self.serial).unwrap_or_default()).into_owned()
+    }
+
+    /// Connects to the serial port, like plugging in the cable.
+    fn keyboard(&self) -> UnixStream {
+        let keyboard = UnixStream::connect(&self.socket).unwrap();
+        // Keep reading what comes back, or QEMU would block on it.
+        let mut screen = keyboard.try_clone().unwrap();
+        thread::spawn(move || io::copy(&mut screen, &mut io::sink()));
+        keyboard
     }
 
     fn wait_for_output(&self, text: &str) {
@@ -160,7 +186,7 @@ impl Qemu {
     }
 
     /// Waits for the given cores to be in the park loop, then checks several
-    /// times that they stay there and nothing more is printed.
+    /// times that they stay there.
     fn assert_stopped(&mut self, cores: std::ops::Range<usize>, kernel: &Kernel) {
         let park = kernel.park_loop();
         let parked = |pcs: &[u64]| pcs[cores.clone()].iter().all(|pc| park.contains(pc));
@@ -172,13 +198,11 @@ impl Qemu {
             }
             assert!(start.elapsed() < TIMEOUT, "cores not stopped: {pcs:x?}");
         }
-        let before = self.output();
         for _ in 0..10 {
             thread::sleep(Duration::from_millis(20));
             let pcs = self.core_positions();
             assert!(parked(&pcs), "a stopped core moved: {pcs:x?}");
         }
-        assert_eq!(self.output(), before);
     }
 
     fn exit_code(&mut self) -> i32 {
@@ -201,32 +225,146 @@ impl Drop for Qemu {
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
+        let _ = fs::remove_file(&self.socket);
     }
 }
 
+/// Boots a kernel that misbehaves on purpose and returns its crash report.
+fn crash_report(features: &str) -> String {
+    let k = Kernel::build(&features.replace(',', "-"), &["--features", features]);
+    let mut q = Qemu::boot("raspi3b", &k.image);
+    q.wait_for_output("stopped\r\n");
+    q.assert_stopped(0..1, &k);
+    let output = q.output();
+    assert!(!output.contains("SURVIVED"), "{output}");
+    assert!(output.ends_with("stopped\r\n"), "{output}");
+    output
+}
+
 #[test]
-fn the_release_kernel_boots_on_a_pi_3_and_stops() {
+fn the_release_kernel_runs_on_a_pi_3_and_keeps_time() {
     let k = Kernel::build("pi3", &["--release"]);
     let mut q = Qemu::boot("raspi3b", &k.image);
-    q.wait_for_output("nothing left to do");
+    q.wait_for_output("up 1 s");
+    let start = Instant::now();
+    q.wait_for_output("up 4 s");
+    let took = start.elapsed().as_secs_f64();
+    assert!((2.5..3.5).contains(&took), "3 s took {took} s");
+
     assert!(q.output().starts_with("hello from MiniOS\r\n"));
     assert!(q.output().contains("Raspberry Pi 3, privilege level: EL1"));
-    q.assert_stopped(0..1, &k);
     // The firmware (here QEMU's) holds the other cores outside the kernel.
     let pcs = q.core_positions();
     assert!(pcs[1..].iter().all(|&pc| pc < 0x8_0000), "{pcs:x?}");
 
     assert_eq!(k.semihosting_calls(), 0, "debug exit in a release kernel");
+    let image = fs::read(&k.image).unwrap();
+    for detail in ["syndrome", "KERNEL PANIC:"] {
+        let found = image.windows(detail.len()).any(|w| w == detail.as_bytes());
+        assert!(!found, "{detail:?} in a release kernel");
+    }
 }
 
 #[test]
 fn the_release_kernel_boots_on_a_pi_4_and_stops() {
     let k = Kernel::build("pi4", &["--release", "--features", "pi4"]);
     let mut q = Qemu::boot("raspi4b", &k.image);
-    q.wait_for_output("nothing left to do");
+    q.wait_for_output("no interrupts on this board yet, stopping");
     assert!(q.output().contains("Raspberry Pi 4, privilege level: EL1"));
     q.assert_stopped(0..1, &k);
     assert_eq!(k.semihosting_calls(), 0, "debug exit in a release kernel");
+}
+
+#[test]
+fn typed_keys_echo_but_control_codes_do_not() {
+    let k = Kernel::build("typing", &[]);
+    let q = Qemu::boot("raspi3b", &k.image);
+    q.wait_for_output("up 5 s"); // the last line it prints by itself
+    let before = q.output().len();
+    let mut keyboard = q.keyboard();
+    // ESC [2J would clear the screen of whoever is watching.
+    keyboard.write_all(b"hello\r\x1b[2J\x00\xff!").unwrap();
+    q.wait_for_output("!");
+    assert_eq!(&q.output()[before..], "hello\r\n?[2J??!");
+}
+
+#[test]
+fn a_flood_of_input_cannot_crash_or_stall_the_kernel() {
+    let k = Kernel::build("flood", &[]);
+    let q = Qemu::boot("raspi3b", &k.image);
+    q.wait_for_output("ready");
+    let keyboard = q.keyboard();
+    let mut flood = keyboard.try_clone().unwrap();
+    // Every byte value, until the test hangs up.
+    let junk: Vec<u8> = (0..=255).cycle().take(1 << 16).collect();
+    let flooding = thread::spawn(move || {
+        let mut sent = 0;
+        while let Ok(n) = flood.write(&junk) {
+            sent += n;
+        }
+        sent
+    });
+    q.wait_for_output("up 5 s");
+    keyboard.shutdown(std::net::Shutdown::Both).unwrap();
+    let sent = flooding.join().unwrap();
+    assert!(sent > 100_000, "only {sent} bytes sent");
+
+    let mut keyboard = q.keyboard();
+    let start = Instant::now();
+    while !q.output().contains("still alive") {
+        assert!(start.elapsed() < TIMEOUT, "no echo after the flood");
+        // Retried, because the buffer may still be full the first time.
+        keyboard.write_all(b"\rstill alive\r").unwrap();
+        thread::sleep(Duration::from_millis(50));
+    }
+    let output = q.output();
+    assert!(!output.contains("KERNEL"), "crashed");
+    let clean = |b: u8| matches!(b, b'\r' | b'\n' | b' '..=b'~');
+    assert!(output.bytes().all(clean), "control codes got out");
+}
+
+#[test]
+fn faults_are_reported_and_stop_the_kernel() {
+    let cases = [
+        ("test-fault", "floating point in the kernel"),
+        ("test-bad-address", "bad memory access"),
+        // Reported from the emergency stack, as the normal one is gone.
+        ("test-bad-stack", "bad memory access"),
+    ];
+    for (features, kind) in cases {
+        let report = crash_report(features);
+        assert!(
+            report.contains(&format!("KERNEL FAULT: {kind}")),
+            "{report}"
+        );
+        assert!(report.contains("  x30 "), "{report}");
+    }
+    assert!(crash_report("test-bad-address").contains("address   0x0000000090000000"));
+}
+
+#[test]
+fn release_crash_reports_give_nothing_away() {
+    let fault = crash_report("test-bad-address,test-release-report");
+    assert!(
+        fault.ends_with("\r\nKERNEL FAULT: bad memory access\r\nstopped\r\n"),
+        "{fault}"
+    );
+    let panic = crash_report("test-panic,test-release-report");
+    assert!(
+        panic.ends_with("\r\nKERNEL PANIC\r\nstopped\r\n"),
+        "{panic}"
+    );
+}
+
+#[test]
+fn calling_a_higher_privilege_level_stops_the_core() {
+    for features in ["test-hvc", "test-smc"] {
+        let k = Kernel::build(features, &["--features", features]);
+        let mut q = Qemu::boot("raspi3b", &k.image);
+        q.wait_for_output("EL1\r\n");
+        q.assert_stopped(0..1, &k);
+        assert!(!q.output().contains("SURVIVED"), "{}", q.output());
+    }
 }
 
 #[test]
@@ -247,8 +385,8 @@ fn a_kernel_for_the_wrong_board_stops_silently() {
 fn other_cores_sent_into_the_kernel_stop_and_do_not_disturb_core_0() {
     let k = Kernel::build("cores", &["--features", "test-cores"]);
     let mut q = Qemu::boot("raspi3b", &k.image);
-    q.wait_for_output("nothing left to do");
-    q.assert_stopped(0..4, &k);
+    q.assert_stopped(1..4, &k);
+    q.wait_for_output("up 2 s");
     assert_eq!(q.output().matches("hello").count(), 1, "{}", q.output());
 }
 
@@ -272,22 +410,17 @@ fn boot_leaves_the_processor_in_the_promised_state() {
 }
 
 #[test]
-fn a_crash_prints_the_error_and_stops_for_good() {
-    let k = Kernel::build("panic", &["--features", "test-panic"]);
+fn interrupts_leave_every_register_intact() {
+    let k = Kernel::build("registers", &["--features", "test-registers"]);
     let mut q = Qemu::boot("raspi3b", &k.image);
-    q.wait_for_output("stopped");
-    assert!(q.output().contains("KERNEL PANIC"));
-    assert!(q.output().contains("deliberate test crash"));
-    q.assert_stopped(0..1, &k);
+    assert_eq!(q.exit_code(), 0, "{}", q.output());
 }
 
 #[test]
-fn floating_point_in_the_kernel_is_stopped_by_the_processor() {
-    let k = Kernel::build("fault", &["--features", "test-fault"]);
-    let mut q = Qemu::boot("raspi3b", &k.image);
-    q.wait_for_output("EL1\r\n");
-    q.assert_stopped(0..1, &k);
-    assert!(!q.output().contains("NOT stopped"), "{}", q.output());
+fn a_crash_prints_the_error_and_stops_for_good() {
+    let report = crash_report("test-panic");
+    assert!(report.contains("KERNEL PANIC: "), "{report}");
+    assert!(report.contains("deliberate test crash"), "{report}");
 }
 
 #[test]

@@ -2,7 +2,7 @@
 .section .text.boot, "ax"
 .global _start
 _start:
-    msr     daifset, #0xf               // no interrupts until B2
+    msr     daifset, #0xf               // no interrupts during boot
 
     // Only core 0 continues.
     mrs     x0, mpidr_el1
@@ -14,18 +14,19 @@ _start:
     cmp     x0, #(2 << 2)
     b.ne    __park
 
-    // Any exception stops the core until B2 adds real handlers.
+    // Until the serial port works, any exception just stops the core.
     adr     x0, __park_vectors
     msr     vbar_el2, x0
     msr     vbar_el1, x0
 
-    // EL1 is 64-bit (RW, bit 31) and cannot call back up to EL2 (HCD, bit 29).
-    mov     x0, #0xa0000000
+    // EL1 is 64-bit (RW, bit 31). Calls to EL2 and, through TSC (bit 19), to
+    // the firmware at EL3 both end in the parking vectors above.
+    ldr     x0, =0x80080000
     msr     hcr_el2, x0
     msr     hstr_el2, xzr
     mov     x0, #0x33ff                 // nothing trapped to EL2
     msr     cptr_el2, x0
-    mov     x0, #3                      // EL1 may use the timer (B2)
+    mov     x0, #3                      // EL1 may use the timer
     msr     cnthctl_el2, x0
     msr     cntvoff_el2, xzr
 

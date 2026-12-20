@@ -9,6 +9,7 @@ pub fn kernel_main() -> ! {
         arch::halt();
     }
     board::uart::init();
+    arch::enable_fault_reports();
 
     println!("hello from MiniOS");
     println!(
@@ -17,22 +18,74 @@ pub fn kernel_main() -> ! {
         arch::current_el()
     );
 
-    #[cfg(feature = "test-selfcheck")]
-    crate::selfcheck::run();
-    #[cfg(feature = "test-panic")]
-    panic!("deliberate test crash");
-    #[cfg(feature = "test-cores")]
-    arch::wake_other_cores();
-    #[cfg(feature = "test-fault")]
-    {
-        arch::use_floating_point();
-        println!("floating point was NOT stopped");
-    }
+    #[cfg(feature = "qemu-test")]
+    crate::sabotage::run();
+    run()
+}
 
+/// Shows the timer and echoes what is typed, until B4 gives the kernel
+/// something to do.
+#[cfg(not(feature = "pi4"))]
+fn run() -> ! {
+    use crate::interrupts;
+
+    if let Err(why) = interrupts::start() {
+        panic!("cannot start interrupts: {why}");
+    }
+    #[cfg(feature = "test-registers")]
+    arch::qemu::exit(u64::from(!arch::sabotage::registers_survive_interrupts()));
     #[allow(unreachable_code)]
-    {
-        println!("nothing left to do, stopping");
-        board::uart::flush();
-        arch::halt()
+    run_loop()
+}
+
+#[cfg(not(feature = "pi4"))]
+fn run_loop() -> ! {
+    use crate::interrupts;
+
+    println!("ready, type something");
+
+    const SHOW_SECONDS: u64 = 5;
+    let mut shown = 0;
+    let mut lost = 0;
+    loop {
+        let seconds = arch::timer::uptime_ms() / 1000;
+        if shown < SHOW_SECONDS && seconds > shown {
+            shown += 1;
+            println!("up {shown} s");
+        }
+        // Bounded, so that constant input cannot keep the rest of the loop
+        // from running.
+        for _ in 0..256 {
+            let Some(byte) = interrupts::INPUT.pop() else {
+                break;
+            };
+            echo(byte);
+        }
+        let now_lost = interrupts::INPUT.lost();
+        if now_lost != lost {
+            println!("\n[lost {} bytes of input]", now_lost.wrapping_sub(lost));
+            lost = now_lost;
+        }
+        // An interrupt just before this line is noticed one tick late at
+        // worst, because the timer always wakes us.
+        arch::wait_for_interrupt();
+    }
+}
+
+#[cfg(feature = "pi4")]
+fn run() -> ! {
+    println!("no interrupts on this board yet, stopping");
+    board::uart::flush();
+    arch::halt()
+}
+
+// WHY: only printable characters go back out. Anything else could be a
+// control sequence that makes the terminal on the other end misbehave.
+#[cfg(not(feature = "pi4"))]
+fn echo(byte: u8) {
+    match byte {
+        b'\r' | b'\n' => println!(),
+        b' '..=b'~' => board::uart::send(byte),
+        _ => board::uart::send(b'?'),
     }
 }

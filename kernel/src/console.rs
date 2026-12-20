@@ -22,6 +22,9 @@ pub fn print(args: fmt::Arguments) {
 }
 
 macro_rules! println {
+    () => {
+        $crate::console::print(format_args!("\n"))
+    };
     ($($arg:tt)*) => {
         $crate::console::print(format_args!("{}\n", format_args!($($arg)*)))
     };

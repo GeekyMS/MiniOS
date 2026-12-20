@@ -16,6 +16,13 @@ test-selfcheck = ["qemu-test"]
 test-panic = ["qemu-test"]
 test-fault = ["qemu-test"]
 test-cores = ["qemu-test"]
+test-registers = ["qemu-test"]
+test-hvc = ["qemu-test"]
+test-smc = ["qemu-test"]
+test-bad-address = ["qemu-test"]
+test-bad-stack = ["qemu-test"]
+# Makes a development build report crashes the way a release build does.
+test-release-report = ["qemu-test"]
 
 [lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
