@@ -1,7 +1,11 @@
 //! `println!` for the kernel, over the serial port.
 use core::fmt::{self, Write};
+use core::sync::atomic::{AtomicBool, Ordering};
 
 use crate::board::uart;
+
+/// Set while a thread is printing, so that lines do not get mixed up.
+static BUSY: AtomicBool = AtomicBool::new(false);
 
 struct Serial;
 
@@ -17,7 +21,19 @@ impl Write for Serial {
     }
 }
 
+// WHY: the port is slow, so others may run while a line goes out. Pausing
+// interrupts instead would lose typed input.
 pub fn print(args: fmt::Arguments) {
+    while BUSY.swap(true, Ordering::Acquire) {
+        #[cfg(not(feature = "pi4"))]
+        crate::threads::give_way();
+    }
+    print_now(args);
+    BUSY.store(false, Ordering::Release);
+}
+
+/// Prints without waiting for anyone. For crash reports.
+pub fn print_now(args: fmt::Arguments) {
     let _ = Serial.write_fmt(args);
 }
 

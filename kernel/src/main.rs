@@ -19,6 +19,12 @@ mod console;
 #[cfg(target_os = "none")]
 #[forbid(unsafe_code)]
 mod crash;
+#[cfg(all(
+    target_os = "none",
+    not(any(feature = "pi4", feature = "test-threads"))
+))]
+#[forbid(unsafe_code)]
+mod demo;
 #[cfg(all(target_os = "none", not(feature = "pi4")))]
 #[forbid(unsafe_code)]
 mod interrupts;
@@ -28,7 +34,7 @@ mod kmain;
 // The rest are also built on the Mac, where their tests run.
 #[cfg(any(test, target_os = "none"))]
 #[forbid(unsafe_code)]
-// Nothing takes whole frames until programs do (B5), except the tests.
+// Nothing gives frames back until programs do (B5), except the tests.
 #[cfg_attr(not(feature = "test-memory"), allow(dead_code))]
 mod frames;
 #[cfg(any(test, target_os = "none"))]
@@ -42,6 +48,7 @@ mod memcheck;
 mod paging;
 #[cfg(any(test, all(target_os = "none", not(feature = "pi4"))))]
 #[forbid(unsafe_code)]
+#[cfg_attr(feature = "test-threads", allow(dead_code))]
 mod ring;
 #[cfg(all(target_os = "none", feature = "qemu-test"))]
 #[forbid(unsafe_code)]
@@ -49,6 +56,15 @@ mod sabotage;
 #[cfg(all(target_os = "none", feature = "test-selfcheck"))]
 #[forbid(unsafe_code)]
 mod selfcheck;
+#[cfg(any(test, all(target_os = "none", not(feature = "pi4"))))]
+#[forbid(unsafe_code)]
+mod slots;
+#[cfg(all(target_os = "none", feature = "test-threads"))]
+#[forbid(unsafe_code)]
+mod threadcheck;
+#[cfg(all(target_os = "none", not(feature = "pi4")))]
+#[forbid(unsafe_code)]
+mod threads;
 
 // Lets `cargo test --workspace` build this crate on the Mac.
 #[cfg(not(target_os = "none"))]

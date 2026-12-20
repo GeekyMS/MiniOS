@@ -2,6 +2,7 @@
 //! is allowed (D47); everything public here is safe to call.
 use core::arch::{asm, global_asm};
 
+pub mod lock;
 pub mod memory;
 #[cfg(feature = "qemu-test")]
 pub mod qemu;
@@ -12,9 +13,15 @@ pub mod timer;
 
 global_asm!(include_str!("boot.s"));
 global_asm!(include_str!("vectors.s"));
+#[cfg(not(feature = "pi4"))]
+global_asm!(include_str!("context.s"));
 
 unsafe extern "C" {
     fn __park() -> !;
+    #[cfg(not(feature = "pi4"))]
+    fn switch_stacks(save: *mut usize, load: usize);
+    #[cfg(not(feature = "pi4"))]
+    fn begin_thread();
     fn __vectors();
 }
 
@@ -91,9 +98,33 @@ pub fn enable_fault_reports() {
 /// Lets interrupts and hardware memory errors through.
 #[cfg(not(feature = "pi4"))]
 pub fn enable_interrupts() {
-    // SAFETY: the handlers save and restore everything they use. Data they
-    // share with other code is only reached through atomics.
-    unsafe { asm!("msr daifclr, #0x6", options(nostack)) };
+    set_daif(0b1001 << 6);
+}
+
+/// Called by `context.s` when a new thread runs for the first time.
+#[cfg(not(feature = "pi4"))]
+// The address only passes through the assembly, which never calls it.
+#[allow(improper_ctypes_definitions)]
+#[unsafe(no_mangle)]
+extern "C" fn rust_thread(entry: crate::threads::Entry, argument: usize) -> ! {
+    crate::threads::begin(entry, argument)
+}
+
+/// Continues another thread. Returns when something switches back.
+/// `load` must be a stack pointer saved by an earlier switch, or made by
+/// `threads::first_frame`.
+#[cfg(not(feature = "pi4"))]
+pub fn switch(save: &'static core::sync::atomic::AtomicUsize, load: usize) {
+    // SAFETY: `save` lives forever. Each thread has its own stack, which is
+    // wiped only after the processor has left it.
+    // Necessary: changing stacks is not possible in Rust.
+    unsafe { switch_stacks(save.as_ptr(), load) };
+}
+
+/// Where a new thread's first switch goes.
+#[cfg(not(feature = "pi4"))]
+pub fn thread_start() -> usize {
+    begin_thread as *const () as usize
 }
 
 /// Sleeps until the next interrupt.
@@ -110,14 +141,18 @@ extern "C" fn rust_entry() -> ! {
     crate::kmain::kernel_main()
 }
 
+/// Chooses which kinds of interruption are held back.
+fn set_daif(value: u64) {
+    // SAFETY: the handlers save and restore everything they use. Data they
+    // share with other code is only reached through atomics or `Lock`.
+    unsafe { asm!("msr daif, {}", in(reg) value, options(nostack)) };
+}
+
 /// Stops this core for good, with interrupts masked.
 pub fn halt() -> ! {
-    // SAFETY: masking interrupts touches no memory, and `__park` is an
-    // endless loop that needs no stack or state.
-    unsafe {
-        asm!("msr daifset, #0xf", options(nomem, nostack));
-        __park()
-    }
+    set_daif(0xf << 6);
+    // SAFETY: an endless loop that needs no stack or state.
+    unsafe { __park() }
 }
 
 macro_rules! read_register {
@@ -141,7 +176,6 @@ use read_register;
 
 read_register!(midr, "midr_el1");
 read_register!(current_el_raw, "CurrentEL");
-#[cfg(feature = "test-selfcheck")]
 read_register!(daif, "daif");
 #[cfg(feature = "test-selfcheck")]
 read_register!(cpacr, "cpacr_el1");

@@ -1,7 +1,7 @@
 # MiniOS plan: a security-focused OS on the Raspberry Pi
 
 **Status: confirmed by Raza on 2026-12-19 (D40).** Target: finished by
-2027-01-09, not a hard deadline. **B0 to B3 are done** (2026-12-20). Next: B4.
+2027-01-09, not a hard deadline. **B0 to B4 are done** (2026-12-20). Next: B5.
 
 Part 1 (userspace MiniOS: process management, FIFO, Round Robin, CFS, real
 child processes) is complete.

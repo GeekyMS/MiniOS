@@ -150,3 +150,32 @@ pub fn peek(physical: usize) -> u8 {
     // SAFETY: tests only pass mapped memory that nobody is writing to.
     unsafe { core::ptr::with_exposed_provenance::<u8>(address).read_volatile() }
 }
+
+/// Fills the registers with values only this caller uses, computes for a
+/// while, and returns whether every value is still there.
+pub fn hold_registers(base: usize) -> bool {
+    let damage: usize;
+    // SAFETY: changes only registers that are declared below or put back.
+    unsafe {
+        asm!(
+            "stp x19, x29, [sp, #-16]!",
+            ".irp n,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30",
+            "add x\\n, x0, #\\n",
+            ".endr",
+            "2: subs x1, x1, #1",
+            "b.ne 2b",
+            ".irp n,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30",
+            "sub x\\n, x\\n, x0",
+            "sub x\\n, x\\n, #\\n",
+            "orr x1, x1, x\\n",
+            ".endr",
+            "ldp x19, x29, [sp], #16",
+            inout("x0") base => _,
+            inout("x1") 3_000_000_usize => damage,
+            out("x20") _, out("x21") _, out("x22") _, out("x23") _, out("x24") _,
+            out("x25") _, out("x26") _, out("x27") _, out("x28") _,
+            clobber_abi("C"),
+        );
+    }
+    damage == 0
+}

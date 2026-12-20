@@ -3,8 +3,14 @@ use core::panic::PanicInfo;
 use core::sync::atomic::{AtomicBool, Ordering};
 
 use crate::arch::Fault;
-use crate::console::println;
+use crate::console::print_now;
 use crate::{arch, board};
+
+macro_rules! println {
+    ($($arg:tt)*) => {
+        print_now(format_args!("{}\n", format_args!($($arg)*)))
+    };
+}
 
 /// Release builds say only what kind of crash it was (D52).
 const DETAILED: bool = cfg!(debug_assertions) && !cfg!(feature = "test-release-report");

@@ -1,8 +1,13 @@
 //! Turns the decisions of `frames`, `heap` and `paging` into real memory.
 use core::alloc::{GlobalAlloc, Layout};
+#[cfg(not(feature = "pi4"))]
+use core::arch::asm;
 use core::arch::global_asm;
 use core::ptr;
+#[cfg(not(feature = "pi4"))]
+use core::sync::atomic::{AtomicBool, Ordering};
 
+use super::lock::without_interrupts;
 use crate::board;
 use crate::frames::{FRAME_SIZE, Frame, Frames};
 use crate::heap::{Heap, UNIT};
@@ -31,7 +36,16 @@ const HEAP_SIZE: usize = 1 << 20;
 const IMAGE_LIMIT: usize = 2 * BLOCK;
 const FRAME_COUNT: usize = board::RAM_END / FRAME_SIZE;
 
-static TABLES: Tables<10> = Tables::new();
+/// The most threads there can be at once.
+pub const THREADS: usize = minios_core::process_table::DEFAULT_MAX_PROCESSES;
+/// Thread stacks get their own part of the address space.
+const STACKS: usize = 256 << 30;
+const STACK_SIZE: usize = 32 << 10;
+/// The lower half of each slot is never mapped, as a guard.
+const STACK_SLOT: usize = 2 * STACK_SIZE;
+
+// 10 for the kernel, 9 for the thread stacks.
+static TABLES: Tables<19> = Tables::new();
 static FRAMES: Frames<FRAME_COUNT> = Frames::new();
 static HEAP: Heap<{ HEAP_SIZE / UNIT }> = Heap::new();
 
@@ -75,13 +89,16 @@ pub fn audit() -> Result<(), &'static str> {
 /// Whether an address is in one of the gaps around the stacks and heap.
 pub fn is_guard_page(address: usize) -> bool {
     let address = address.wrapping_sub(KERNEL_BASE);
+    if (STACKS..STACKS + THREADS * STACK_SLOT).contains(&address) {
+        return address % STACK_SLOT < STACK_SIZE;
+    }
     [&__data_end, &__stack_end, &__crash_stack_end, &__heap_end]
         .iter()
         .any(|end| (physical(end)..physical(end) + PAGE).contains(&address))
 }
 
 /// What is in a frame. Only its owner can ask.
-#[cfg_attr(not(feature = "test-memory"), allow(dead_code))]
+#[cfg_attr(feature = "pi4", allow(dead_code))]
 pub fn contents(frame: &mut Frame) -> &mut [u8; FRAME_SIZE] {
     let address = KERNEL_BASE + frame.address();
     // SAFETY: `frame` is the only handle to this memory and is borrowed for
@@ -91,7 +108,7 @@ pub fn contents(frame: &mut Frame) -> &mut [u8; FRAME_SIZE] {
     unsafe { &mut *ptr::with_exposed_provenance_mut(address) }
 }
 
-#[cfg_attr(not(feature = "test-memory"), allow(dead_code))]
+#[cfg_attr(feature = "pi4", allow(dead_code))]
 pub fn allocate_frame() -> Option<Frame> {
     FRAMES.allocate(|f| contents(f).fill(0))
 }
@@ -109,6 +126,56 @@ pub fn heap_used_bytes() -> usize {
     HEAP.used_bytes()
 }
 
+/// The stack of one thread slot. Memory is added the first time the slot is
+/// used and stays with it.
+#[cfg(not(feature = "pi4"))]
+pub struct Stack {
+    slot: usize,
+    mapped: usize,
+}
+
+#[cfg(not(feature = "pi4"))]
+impl Stack {
+    /// All of them. Works once, so that no stack ever has two owners.
+    pub fn take_all() -> Option<[Self; THREADS]> {
+        static TAKEN: AtomicBool = AtomicBool::new(false);
+        let first = !TAKEN.swap(true, Ordering::Relaxed);
+        first.then(|| core::array::from_fn(|slot| Self { slot, mapped: 0 }))
+    }
+
+    fn bottom(&self) -> usize {
+        STACKS + self.slot * STACK_SLOT + STACK_SIZE
+    }
+
+    pub fn top(&self) -> usize {
+        KERNEL_BASE + self.bottom() + STACK_SIZE
+    }
+
+    /// The stack's memory, or `None` if there is not enough. Only for a
+    /// stack no thread is running on.
+    pub fn memory(&mut self) -> Option<&mut [usize; STACK_SIZE / size_of::<usize>()]> {
+        while self.mapped < STACK_SIZE {
+            // The frame is never given back, so it has no other use.
+            let frame = allocate_frame()?.address();
+            TABLES
+                .map_at(
+                    self.bottom() + self.mapped,
+                    frame,
+                    frame + PAGE,
+                    Access::Data,
+                )
+                .ok()?;
+            self.mapped += PAGE;
+        }
+        // SAFETY: only makes the new rules visible to the processor.
+        // Necessary: there is no other way to wait for that.
+        unsafe { asm!("dsb ishst", "isb", options(nostack)) };
+        // SAFETY: just mapped, aligned, and borrowed from its only owner.
+        // Necessary: nothing safe turns an address into memory.
+        Some(unsafe { &mut *ptr::with_exposed_provenance_mut(KERNEL_BASE + self.bottom()) })
+    }
+}
+
 struct KernelHeap;
 
 #[global_allocator]
@@ -120,7 +187,7 @@ static ALLOCATOR: KernelHeap = KernelHeap;
 // and `BTreeMap`, which the scheduler core is built on.
 unsafe impl GlobalAlloc for KernelHeap {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        match HEAP.allocate(layout.size(), layout.align()) {
+        match without_interrupts(|| HEAP.allocate(layout.size(), layout.align())) {
             Some(offset) => (&raw const __heap_start).cast_mut().wrapping_add(offset),
             None => ptr::null_mut(),
         }
@@ -133,7 +200,7 @@ unsafe impl GlobalAlloc for KernelHeap {
             // its owner has just given it up.
             unsafe { block.write_bytes(0, len) }
         };
-        if HEAP.free(offset, layout.size(), wipe).is_err() {
+        if without_interrupts(|| HEAP.free(offset, layout.size(), wipe)).is_err() {
             panic!("freed kernel memory that was not in use");
         }
     }

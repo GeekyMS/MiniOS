@@ -393,3 +393,34 @@ module that may use it; an outside library.
 - The kernel checks its own page rules at every boot.
 - Process names are at most 64 bytes, so a full process table has a known
   maximum size. It fits in the kernel heap.
+
+# B4: threads
+
+## D61. The kernel schedules with CFS (Raza)
+The fairest of the three. **Rejected:** Round Robin, FIFO.
+
+## D62. CFS tuned to 10 ms ticks (Raza)
+A turn is at least 10 ms, aiming to get round everyone within 60 ms.
+**Rejected:** ticking faster.
+
+## D63. A crashing kernel thread stops the machine (Raza)
+It may have damaged data the rest of the kernel relies on. From B5 a
+crashing program only ends itself. **Rejected:** ending just the thread.
+
+## D64. Shared data is protected by pausing interrupts (Raza)
+Enough for one core. **Rejected for now:** multi-core locks, which come if
+MiniOS ever uses more cores.
+
+## D65. Thread details (Default)
+- The scheduler core makes every decision. The kernel is one more `Executor`
+  (D16), so the same code runs on the Mac and on the Pi. `Manager` can now be
+  built from named types, which lets the compiler check that it is safe to
+  share between threads.
+- Up to 256 threads, each with a 32 KB stack and a 32 KB unmapped gap below
+  it. Asking for more threads, or running out of memory for a stack, is
+  refused.
+- A thread that leaves early is charged at least 1 ms. Otherwise it could run
+  for free by always leaving just before a tick.
+- An ended thread's stack is wiped once the processor is off it.
+- Printing waits its turn instead of pausing interrupts, because the serial
+  port is slow and typed input would be lost. Crash reports do not wait.

@@ -38,6 +38,9 @@ pub fn run() {
     #[cfg(not(any(
         feature = "test-cores",
         feature = "test-registers",
+        feature = "test-threads",
+        feature = "test-thread-panic",
+        feature = "test-thread-overflow",
         feature = "test-release-report"
     )))]
     crate::console::println!("SURVIVED");
@@ -45,8 +48,8 @@ pub fn run() {
 
 /// Each call uses two pages of stack, so a guard page that is only one page
 /// big could be stepped over.
-#[cfg(feature = "test-stack-overflow")]
-fn recurse(depth: u8) -> u8 {
+#[cfg(any(feature = "test-stack-overflow", feature = "test-thread-overflow"))]
+pub fn recurse(depth: u8) -> u8 {
     let frame = core::hint::black_box([depth; 8192]);
     recurse(frame[0].wrapping_add(1)).wrapping_add(frame[8191])
 }

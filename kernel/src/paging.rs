@@ -106,15 +106,33 @@ impl<const N: usize> Tables<N> {
 
     /// Gives the kernel `access` to physical memory `start..end`.
     pub fn map(&self, start: usize, end: usize, access: Access) -> Result<(), MapError> {
+        self.map_at(start, start, end, access)
+    }
+
+    /// Like `map`, but at `KERNEL_BASE + place` instead of the usual spot.
+    pub fn map_at(
+        &self,
+        place: usize,
+        start: usize,
+        end: usize,
+        access: Access,
+    ) -> Result<(), MapError> {
+        let size = end.checked_sub(start).ok_or(MapError::BadAddress)?;
+        let place_end = place.checked_add(size).ok_or(MapError::BadAddress)?;
+        if !place.is_multiple_of(PAGE) || place_end > ENTRIES << 30 {
+            return Err(MapError::BadAddress);
+        }
         if !start.is_multiple_of(PAGE) || !end.is_multiple_of(PAGE) || end > ENTRIES << 30 {
             return Err(MapError::BadAddress);
         }
-        let mut at = start;
-        while at < end {
+        let mut done = 0;
+        while done < size {
+            let (at, from) = (place + done, start + done);
             let level_2 = self.descend(0, at >> 30)?;
             let index = (at >> 21) % ENTRIES;
-            let whole_block = at.is_multiple_of(BLOCK) && end - at >= BLOCK;
-            let (entry, size, kind) = if whole_block {
+            let whole_block =
+                at.is_multiple_of(BLOCK) && from.is_multiple_of(BLOCK) && size - done >= BLOCK;
+            let (entry, step, kind) = if whole_block {
                 (self.entry(level_2, index), BLOCK, 0)
             } else {
                 let level_3 = self.descend(level_2, index)?;
@@ -128,8 +146,8 @@ impl<const N: usize> Tables<N> {
             if entry.load(Ordering::Relaxed) != 0 {
                 return Err(MapError::AlreadyMapped);
             }
-            entry.store(at as u64 | access.bits() | kind, Ordering::Relaxed);
-            at += size;
+            entry.store(from as u64 | access.bits() | kind, Ordering::Relaxed);
+            done += step;
         }
         Ok(())
     }
@@ -208,6 +226,24 @@ mod tests {
         ] {
             assert_eq!(t.look_up(at), None, "{at:#x}");
         }
+    }
+
+    #[test]
+    fn memory_can_appear_somewhere_else_too() {
+        let t = Box::new(Tables::<6>::new());
+        t.map(0, 2 * BLOCK, Access::Data).unwrap();
+        // Lines up with a block here but not there, so it must use pages.
+        t.map_at(GB, BLOCK + PAGE, 2 * BLOCK, Access::Data).unwrap();
+        assert_eq!(t.look_up(GB + 5).unwrap().0, BLOCK + PAGE + 5);
+        assert_eq!(t.look_up(GB + BLOCK - PAGE), None);
+        assert_eq!(
+            t.map_at(usize::MAX - PAGE + 1, 0, PAGE, Access::Data),
+            Err(MapError::BadAddress)
+        );
+        assert_eq!(
+            t.map_at(2 * GB, PAGE, 0, Access::Data),
+            Err(MapError::BadAddress)
+        );
     }
 
     #[test]

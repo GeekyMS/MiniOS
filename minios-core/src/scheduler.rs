@@ -1,3 +1,4 @@
+use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec::Vec;
 
@@ -37,6 +38,32 @@ pub trait Scheduler {
     /// `Manager::check_invariants`.
     fn check_invariants(&self) -> Result<(), String> {
         Ok(())
+    }
+}
+
+// WHY: every method is forwarded by hand, including `check_invariants`. Its
+// default says everything is fine, so leaving it out would hide problems.
+impl<T: Scheduler + ?Sized> Scheduler for Box<T> {
+    fn name(&self) -> &'static str {
+        (**self).name()
+    }
+    fn enqueue(&mut self, record: &mut ProcessRecord, now_ms: u64) -> Result<(), QueueError> {
+        (**self).enqueue(record, now_ms)
+    }
+    fn dequeue(&mut self, id: ProcId) -> bool {
+        (**self).dequeue(id)
+    }
+    fn pick_next(&mut self) -> Option<ProcId> {
+        (**self).pick_next()
+    }
+    fn on_tick(&mut self, running: &ProcessRecord, ran_ms: u64) -> bool {
+        (**self).on_tick(running, ran_ms)
+    }
+    fn queued(&self) -> Vec<ProcId> {
+        (**self).queued()
+    }
+    fn check_invariants(&self) -> Result<(), String> {
+        (**self).check_invariants()
     }
 }
 

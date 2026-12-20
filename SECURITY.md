@@ -5,8 +5,9 @@ from the start (D31). This file records what we defend against, how, and
 where each defense gets built. Read it before every milestone and update it
 in the same commit as the code.
 
-**Status: B3 done. The kernel protects its own memory. It runs no programs
-yet, so the defenses against them are still planned.** Nothing here counts as a defense until a
+**Status: B4 done. The kernel protects its own memory and runs threads of its
+own. It runs no programs yet, so the defenses against them are still
+planned.** Nothing here counts as a defense until a
 test attacks it and the attack fails.
 
 Hardware facts below were written from general knowledge of the boards.
@@ -51,7 +52,7 @@ Status: Planned, Partial, Tested, or Gap (known, not defended).
 | B-3 | Malformed syscall arguments | Parsed into typed values at the boundary; fuzzed | B5 | Planned |
 | B-4 | Crashing the kernel through a panic | No panic reachable from user input: return errors, kill only the offender | B4, B5 | Partial: crashes and faults stop the machine for good (tested). A refused request can be survived, but code that does not check, including the core, still stops the machine |
 | B-5 | Kernel data leaking out (addresses, registers, padding) | Registers cleared on return to user mode; no kernel addresses shown to programs | B2, B5 | Planned |
-| B-6 | Races in the kernel | Clear lock ownership, invariant checks; matters more with multicore | B4 | Planned |
+| B-6 | Races in the kernel | Clear lock ownership, invariant checks; matters more with multicore | B4 | Partial: shared data sits behind a lock that pauses interrupts, tested with competing threads. One core only |
 
 ### Attacks between programs
 | # | Attack | Planned defense | Where | Status |
@@ -60,7 +61,7 @@ Status: Planned, Partial, Tested, or Gap (known, not defended).
 | C2 | Gaining privileges | Capabilities (D32): no access that was not handed over | B5 | Planned |
 | C3 | Confused deputy (tricking a privileged program into misusing its access) | Capabilities (D32): the request carries its own access | B5, B7 | Planned |
 | C4 | Child processes inheriting too much | `spawn` lists exactly what the child gets (D34) | B5 | Planned |
-| C5 | Using up CPU, memory or process slots | Preemption, plus per-process limits | B4, B5 | Partial: process count and name length capped, so the process table has a known maximum that fits (tested). Memory per process: B5 |
+| C5 | Using up CPU, memory or process slots | Preemption, plus per-process limits | B4, B5 | Partial: thread count and name length capped; no thread can keep the processor or run without being charged (tested). Memory per process: B5 |
 
 ### Files, programs and supply chain
 | # | Attack | Planned defense | Where | Status |
@@ -131,6 +132,26 @@ Known gaps:
 - The kernel can reach all free memory at a predictable address (D60).
 - Writing past one heap allocation into the next is not detected.
 - Data copied to the stack or registers is not wiped.
+
+## Threads (B4)
+
+Each was attacked by a test, and the test was seen to fail with the defense
+removed.
+
+| Attack or fault | Defense |
+|---|---|
+| Never giving up the processor | The timer takes it away |
+| Cheating the scheduler by leaving just before each tick | Every turn is charged |
+| Seeing or changing another thread's registers | All saved and restored |
+| Overflowing into another thread's stack | Unmapped gap below every stack |
+| Finding secrets on an ended thread's stack | Wiped |
+| Using an old handle to reach a newer thread | Handles are never reused |
+| A crash that leaves damaged data behind | The whole machine stops (D63) |
+
+Starting too many threads is also refused (tested, not by removing it).
+
+Known gap: kernel threads share all kernel memory and trust each other. That
+is why programs will not be kernel threads but run at EL0 (B5).
 
 ## The GPU and DMA path (D38)
 

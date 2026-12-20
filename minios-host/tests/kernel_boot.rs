@@ -393,13 +393,39 @@ fn kernel_memory_is_wiped_refused_and_big_enough() {
     assert_eq!(q.output().matches("ok  ").count(), 7, "{}", q.output());
 }
 
+#[test]
+fn threads_share_the_processor_and_keep_out_of_each_others_way() {
+    let k = Kernel::build("threads", &["--features", "test-threads"]);
+    let mut q = Qemu::boot("raspi3b", &k.image);
+    assert_eq!(q.exit_code(), 0, "{}", q.output());
+    assert_eq!(q.output().matches("ok  ").count(), 9, "{}", q.output());
+}
+
+#[test]
+fn a_crash_in_one_thread_stops_the_machine() {
+    let report = crash_report("test-thread-panic");
+    assert!(report.contains("deliberate thread crash"), "{report}");
+
+    check_faults(&[("test-thread-overflow", "ran off a stack or the heap")]);
+    let report = crash_report("test-thread-overflow");
+    let number = |label: &str| {
+        let hex = report.split(label).nth(1).unwrap().trim_start();
+        u64::from_str_radix(&hex[2..18], 16).unwrap()
+    };
+    // Stopped right below its own 32 KB stack, not after running through
+    // another thread's.
+    let used = number("\r\nstack ") - number("  address ");
+    assert!((16 << 10..48 << 10).contains(&used), "{used}: {report}");
+}
+
 /// Every use of `unsafe` in the real kernel. Adding one means changing this
 /// list, and first being sure there is no way without it (D59).
 #[test]
 fn no_new_unsafe_has_crept_in() {
     let expected = [
-        ("arch/mod.rs", 9),
-        ("arch/memory.rs", 7),
+        ("arch/lock.rs", 2),
+        ("arch/mod.rs", 11),
+        ("arch/memory.rs", 9),
         ("arch/timer.rs", 3),
         ("board/mmio.rs", 2),
     ];

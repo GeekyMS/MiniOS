@@ -7,7 +7,8 @@ compile_error!("test features must not be used in a release build (D49)");
     not(any(
         feature = "test-selfcheck",
         feature = "test-registers",
-        feature = "test-memory"
+        feature = "test-memory",
+        feature = "test-threads"
     )),
     allow(dead_code)
 )]

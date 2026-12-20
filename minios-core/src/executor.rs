@@ -1,3 +1,4 @@
+use alloc::boxed::Box;
 use alloc::string::String;
 use core::fmt;
 
@@ -75,6 +76,27 @@ pub trait Executor {
     /// Whether the executor believes the process is running, or `None` if
     /// it no longer knows the handle. Used by the manager's invariants.
     fn running(&self, handle: ExecHandle) -> Option<bool>;
+}
+
+impl<T: Executor + ?Sized> Executor for Box<T> {
+    fn spawn(&mut self, burst_ms: u64) -> Result<ExecHandle, ExecError> {
+        (**self).spawn(burst_ms)
+    }
+    fn resume(&mut self, handle: ExecHandle) -> Result<(), ExecError> {
+        (**self).resume(handle)
+    }
+    fn stop(&mut self, handle: ExecHandle) -> Result<(), ExecError> {
+        (**self).stop(handle)
+    }
+    fn kill(&mut self, handle: ExecHandle) -> Result<Option<ExecExit>, ExecError> {
+        (**self).kill(handle)
+    }
+    fn poll_exit(&mut self, handle: ExecHandle) -> Result<Option<ExecExit>, ExecError> {
+        (**self).poll_exit(handle)
+    }
+    fn running(&self, handle: ExecHandle) -> Option<bool> {
+        (**self).running(handle)
+    }
 }
 
 #[cfg(test)]

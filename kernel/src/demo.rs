@@ -1,0 +1,96 @@
+//! What the kernel does until there are programs: a few threads competing
+//! for the processor, and an echo of whatever is typed.
+use minios_core::process::ProcId;
+
+use crate::arch::timer::uptime_ms;
+use crate::console::println;
+use crate::interrupts::INPUT;
+use crate::{board, threads};
+
+const SECONDS: u64 = 5;
+
+pub fn start() {
+    println!("ready, type something");
+    for (name, entry) in [
+        ("echo", echo as threads::Entry),
+        ("clock", clock),
+        #[cfg(feature = "test-thread-panic")]
+        ("broken", |_| panic!("deliberate thread crash")),
+        #[cfg(feature = "test-thread-overflow")]
+        ("broken", |_| {
+            let here = 0_u8;
+            println!("stack {:#018x}", (&raw const here).addr());
+            crate::sabotage::recurse(0);
+        }),
+    ] {
+        if let Err(why) = threads::spawn(name, 0, entry, 0) {
+            panic!("cannot start {name}: {why:?}");
+        }
+    }
+}
+
+/// Never gives up the processor by itself.
+fn busy(_: usize) {
+    while uptime_ms() < SECONDS * 1000 {
+        core::hint::spin_loop();
+    }
+}
+
+fn clock(_: usize) {
+    let workers = [("heavy", -5), ("normal", 0), ("light", 5)]
+        .map(|(name, nice)| (name, nice, threads::spawn(name, nice, busy, 0)));
+    for second in 1..=SECONDS {
+        if second == SECONDS {
+            // Just before they finish, as their records end with them.
+            sleep_until(SECONDS * 1000 - 100);
+            show(&workers);
+        }
+        sleep_until(second * 1000);
+        println!("up {second} s");
+    }
+}
+
+fn sleep_until(ms: u64) {
+    while uptime_ms() < ms {
+        threads::sleep_ms(10);
+    }
+}
+
+fn show(workers: &[(&str, i8, Result<ProcId, minios_core::manager::ManagerError>)]) {
+    for (name, nice, id) in workers {
+        if let Ok(id) = id {
+            let used = threads::cpu_ms(*id).unwrap_or(0);
+            println!("  {name:<7} nice {nice:>2}  {used:>4} ms of processor time");
+        }
+    }
+}
+
+fn echo(_: usize) {
+    let mut lost = 0;
+    loop {
+        // Bounded, so that constant input cannot keep the rest of the loop
+        // from running.
+        for _ in 0..256 {
+            let Some(byte) = INPUT.pop() else {
+                break;
+            };
+            echo_byte(byte);
+        }
+        let now_lost = INPUT.lost();
+        if now_lost != lost {
+            println!("\n[lost {} bytes of input]", now_lost.wrapping_sub(lost));
+            lost = now_lost;
+        }
+        threads::sleep_ms(10);
+    }
+}
+
+// WHY: only printable characters go back out. Anything else could be a
+// control sequence that makes the terminal on the other end misbehave.
+fn echo_byte(byte: u8) {
+    match byte {
+        b'\r' | b'\n' => println!(),
+        b' '..=b'~' => board::uart::send(byte),
+        _ => board::uart::send(b'?'),
+    }
+}

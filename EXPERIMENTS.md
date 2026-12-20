@@ -244,3 +244,25 @@ kernel's own check off, the processor rule alone still stopped it.
 
 `.bss` zeroing, not testable in B1, is now covered by planting junk in memory
 before boot.
+
+## B4 — threads
+
+**Tests: 165 passing** (86 core, 20 kernel logic on the Mac, 21 that boot the
+kernel, 14 host, 12 simulator-driven, 12 real processes).
+
+CFS on real kernel threads that never give way, after about 5 s:
+
+| Thread | Nice | Weight | Processor time |
+|---|---|---|---|
+| heavy | -5 | 3121 | 3300 ms |
+| normal | 0 | 1024 | 1092 ms |
+| light | 5 | 335 | 356 ms |
+
+A thread that leaves 1.5 ms before every tick gets 463 ms against 458 ms for
+an honest one. With three threads that never give way, another waits at most
+56 ms. (One run each, in QEMU.)
+
+Broken on purpose: 10 defenses. Eight were caught at once. Two were not,
+because the tests were too weak, and are caught now: not wiping an ended
+stack (the planted secret was overwritten by accident) and no gap between
+stacks (the overflow ran through a neighbour before it was noticed).

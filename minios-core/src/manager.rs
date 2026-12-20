@@ -78,10 +78,8 @@ fn external_handle(backend: &Backend) -> Option<ExecHandle> {
 
 /// The attached executor, or `NoExecutor`. Takes the field (not `&mut
 /// self`) so callers can keep other fields of the manager borrowed.
-fn exec_of(
-    exec: &mut Option<Box<dyn Executor>>,
-) -> Result<&mut (dyn Executor + 'static), ManagerError> {
-    exec.as_deref_mut().ok_or(ManagerError::NoExecutor)
+fn exec_of<E>(exec: &mut Option<E>) -> Result<&mut E, ManagerError> {
+    exec.as_mut().ok_or(ManagerError::NoExecutor)
 }
 
 /// Owns the process table, the scheduler (which owns the ready queue), and
@@ -89,14 +87,18 @@ fn exec_of(
 /// process between "queued", "running", and "gone". Keeping all of it
 /// behind one API (and, from M5 on, one lock) is what lets
 /// `check_invariants` reason about everything at once.
-pub struct Manager {
+///
+/// By default the scheduler and executor are chosen at run time. The kernel
+/// names its own types instead, so the compiler can check that the whole
+/// thing is safe to share between threads.
+pub struct Manager<S = Box<dyn Scheduler>, E = Box<dyn Executor>> {
     table: ProcessTable,
-    sched: Box<dyn Scheduler>,
+    sched: S,
     stats: BTreeMap<ProcId, Stats>,
     running: Option<ProcId>,
     /// Starts, stops and reaps the real processes behind
     /// `Backend::External`. `None` for purely simulated runs.
-    exec: Option<Box<dyn Executor>>,
+    exec: Option<E>,
     /// The latest time any call has told us about. Used to timestamp
     /// events that arrive without a time of their own (a process that
     /// vanished while being suspended).
@@ -110,21 +112,30 @@ impl Manager {
     }
 
     pub fn with_scheduler(sched: Box<dyn Scheduler>) -> Self {
+        Self::build(sched, None)
+    }
+
+    /// A manager that can also run real processes through `exec`.
+    pub fn with_executor(sched: Box<dyn Scheduler>, exec: Box<dyn Executor>) -> Self {
+        Self::build(sched, Some(exec))
+    }
+}
+
+impl<S: Scheduler, E: Executor> Manager<S, E> {
+    /// Like `with_executor`, for types known when compiling.
+    pub fn with_parts(sched: S, exec: E) -> Self {
+        Self::build(sched, Some(exec))
+    }
+
+    fn build(sched: S, exec: Option<E>) -> Self {
         Self {
             table: ProcessTable::new(),
             sched,
             stats: BTreeMap::new(),
             running: None,
-            exec: None,
+            exec,
             last_ms: 0,
         }
-    }
-
-    /// A manager that can also run real processes through `exec`.
-    pub fn with_executor(sched: Box<dyn Scheduler>, exec: Box<dyn Executor>) -> Self {
-        let mut m = Self::with_scheduler(sched);
-        m.exec = Some(exec);
-        m
     }
 
     /// Limit how many processes can exist at once (exited ones count until
@@ -195,7 +206,7 @@ impl Manager {
         let handle = exec_of(&mut self.exec)?.spawn(burst_ms)?;
         let result = self.add(name, nice, Backend::External { handle }, now_ms);
         if result.is_err() {
-            if let Some(exec) = self.exec.as_deref_mut() {
+            if let Some(exec) = self.exec.as_mut() {
                 let _ = exec.kill(handle);
             }
         }
@@ -344,7 +355,7 @@ impl Manager {
         // Safety net: make sure no OS process outlives its record. A no-op
         // if it was already reaped.
         if let Some(h) = handle {
-            if let Some(exec) = self.exec.as_deref_mut() {
+            if let Some(exec) = self.exec.as_mut() {
                 let _ = exec.kill(h);
             }
         }
@@ -432,7 +443,7 @@ impl Manager {
         }
         let handle = self.table.get(id).and_then(|r| external_handle(&r.backend));
         if let Some(h) = handle {
-            if let Some(exec) = self.exec.as_deref_mut() {
+            if let Some(exec) = self.exec.as_mut() {
                 let _ = exec.kill(h);
             }
         }
@@ -1307,6 +1318,39 @@ mod tests {
         fn queued(&self) -> Vec<ProcId> {
             Vec::new()
         }
+    }
+
+    /// Works, but knows that its own records are wrong.
+    struct Confused(FifoScheduler);
+
+    impl Scheduler for Confused {
+        fn name(&self) -> &'static str {
+            self.0.name()
+        }
+        fn enqueue(&mut self, r: &mut ProcessRecord, now: u64) -> Result<(), QueueError> {
+            self.0.enqueue(r, now)
+        }
+        fn dequeue(&mut self, id: ProcId) -> bool {
+            self.0.dequeue(id)
+        }
+        fn pick_next(&mut self) -> Option<ProcId> {
+            self.0.pick_next()
+        }
+        fn on_tick(&mut self, r: &ProcessRecord, ran: u64) -> bool {
+            self.0.on_tick(r, ran)
+        }
+        fn queued(&self) -> Vec<ProcId> {
+            self.0.queued()
+        }
+        fn check_invariants(&self) -> Result<(), String> {
+            Err("confused".to_string())
+        }
+    }
+
+    #[test]
+    fn a_schedulers_own_complaints_are_not_lost() {
+        let m = Manager::with_scheduler(Box::new(Confused(FifoScheduler::new())));
+        assert_eq!(m.check_invariants(), Err("confused".to_string()));
     }
 
     #[test]

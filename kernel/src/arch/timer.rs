@@ -56,7 +56,15 @@ pub fn on_interrupt() {
     set_deadline(deadline.wrapping_add(passed.wrapping_mul(interval)));
 }
 
+#[cfg_attr(feature = "test-threads", allow(dead_code))]
 /// Time since `start`, in steps of `TICK_MS`.
 pub fn uptime_ms() -> u64 {
     TICKS.load(Ordering::Relaxed).saturating_mul(TICK_MS)
+}
+
+/// Time since the processor started, in microseconds.
+pub fn now_us() -> u64 {
+    let (now, per_second) = (counter(), frequency().max(1));
+    // Split, so that the multiplication cannot overflow.
+    (now / per_second) * 1_000_000 + (now % per_second) * 1_000_000 / per_second
 }

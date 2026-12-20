@@ -170,7 +170,8 @@ cargo kernel                                          # Raspberry Pi 3
 MINIOS_MACHINE=raspi4b cargo kernel --features pi4    # Raspberry Pi 4
 ```
 
-On the Pi 3 it shows a timer and echoes what you type. Press Ctrl-C to leave
+On the Pi 3 it runs threads of different priority for 5 seconds, then echoes
+what you type. Press Ctrl-C to leave
 QEMU.
 
 ## Build & test

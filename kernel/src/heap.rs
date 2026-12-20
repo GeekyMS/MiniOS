@@ -43,9 +43,8 @@ impl<const UNITS: usize> Heap<UNITS> {
         self.used.load(Ordering::Relaxed) * UNIT
     }
 
-    // WHY: no lock yet, because nothing can run in between except interrupt
-    // handlers, and those must not allocate. If one does, stop rather than
-    // corrupt the records. B4 brings real locks.
+    // The caller pauses interrupts, so this is never found busy. If it is,
+    // stop rather than corrupt the records.
     fn exclusively<T>(&self, work: impl FnOnce() -> T) -> T {
         if self.busy.swap(true, Ordering::Acquire) {
             panic!("the heap was used while already in use");

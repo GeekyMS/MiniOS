@@ -3,6 +3,7 @@ use crate::arch::{self, timer};
 use crate::board::interrupts as controller;
 use crate::board::uart::{self, Received};
 use crate::ring::Ring;
+use crate::threads;
 
 /// Typed input waiting to be read. The interrupt handler fills it and the
 /// kernel's main loop empties it.
@@ -36,5 +37,9 @@ pub fn handle() {
     // it would bring it straight back, forever.
     if pending.unknown {
         panic!("interrupt from an unknown device");
+    }
+    // Last, because this may continue another thread.
+    if pending.timer {
+        threads::on_tick();
     }
 }
