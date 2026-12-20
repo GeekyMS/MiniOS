@@ -25,3 +25,25 @@ blocking I/O, SD card writes, HDMI output.
 
 **Alongside:** kernel tests run headless in QEMU. Once the board is
 available, demos also run on the Pi.
+
+
+## B5 decision brief (open, waiting for Raza)
+
+Nothing here is decided yet. The picks are recommendations.
+
+B5 runs the first code the kernel does not trust. Programs run at EL0 and
+have to ask the kernel for everything.
+
+| # | Question | Options | Recommended |
+|---|---|---|---|
+| 1 | How does a program hold its permissions? | Numbered tickets kept by the kernel, each saying what it opens and what is allowed; or secret codes the program holds, which can leak or be guessed | Numbered tickets |
+| 2 | What if a program makes a bad request? | Return an error, or end the program | Return an error. End it if it touches memory that is not its own |
+| 3 | Can the kernel always see programs' memory? Today it can reach all memory (D60) | Only while handling a request (slower), or always (a kernel bug could expose every program) | Only while handling a request |
+| 4 | How much memory can a program use? | A limit set by whoever starts it, or no limit | A limit, taken out of the starter's own share |
+| 5 | Do programs load at random addresses? | Now, or later | Now, since it is harder to add afterwards |
+
+Proposed split: **B5a** runs one program safely. **B5b** adds permissions and
+lets programs start others.
+
+**Done when** a program can make requests, a crashing one ends without
+hurting anything else, and a set of hostile programs fails to break out.
