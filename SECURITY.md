@@ -5,8 +5,8 @@ from the start (D31). This file records what we defend against, how, and
 where each defense gets built. Read it before every milestone and update it
 in the same commit as the code.
 
-**Status: B2 done. The kernel handles interrupts and faults, and runs no
-programs yet, so most defenses are still planned.** Nothing here counts as a defense until a
+**Status: B3 done. The kernel protects its own memory. It runs no programs
+yet, so the defenses against them are still planned.** Nothing here counts as a defense until a
 test attacks it and the attack fails.
 
 Hardware facts below were written from general knowledge of the boards.
@@ -34,13 +34,13 @@ Status: Planned, Partial, Tested, or Gap (known, not defended).
 ### Memory attacks
 | # | Attack | Planned defense | Where | Status |
 |---|---|---|---|---|
-| A1 | Buffer overflow, use-after-free, double free in the kernel | Safe Rust; `unsafe` only in small reviewed modules | All | Partial: the compiler forbids `unsafe` in the core, and in the kernel outside `arch` and `board`. Assembly and those two modules rely on review |
-| A2 | Injecting code and running it | No memory is both writable and executable (W^X) | B3, B5 | Planned |
+| A1 | Buffer overflow, use-after-free, double free in the kernel | Safe Rust; `unsafe` only in small reviewed modules | All | Partial: `unsafe` only where there is no way without it (D59), all in `arch` and `board`, and counted by a test |
+| A2 | Injecting code and running it | No memory is both writable and executable (W^X) | B3, B5 | Tested for the kernel, enforced twice: by the page rules and by the processor (WXN). Programs: B5 |
 | A3 | Tricking the kernel into running user memory | User pages never executable by the kernel (PXN) | B3, B5 | Planned |
-| A4 | Stack overflow into nearby memory | Unmapped guard page under every stack | B3, B4 | Planned. The emergency stack is in place, but until B3 a kernel stack overflow is not detected |
+| A4 | Stack overflow into nearby memory | Unmapped guard page under every stack | B3, B4 | Tested for the kernel, including steps larger than the guard page. Programs: B5 |
 | A5 | Return/jump-oriented programming (reusing existing code) | Reduced by A1 and address randomization. The Pi 3/4 CPUs have no pointer authentication or branch target checks | B5+ | Planned, partial at best |
 | A6 | Guessing addresses | Random program layout (ASLR), seeded by the hardware random number generator | B5+ | Planned |
-| A7 | Reading leftover data from freed memory | Pages zeroed before they are given to a program | B3 | Planned |
+| A7 | Reading leftover data from freed memory | Pages zeroed before they are given to a program | B3 | Tested: wiped when freed, and before first use with junk planted before boot |
 | A8 | Integer overflow in sizes and addresses | Checked arithmetic on anything untrusted; overflow checks on in release builds | All | Partial: time sums in the core saturate (tested); overflow checks on in release |
 
 ### Attacks from programs on the kernel
@@ -49,7 +49,7 @@ Status: Planned, Partial, Tested, or Gap (known, not defended).
 | B-1 | Bad pointer passed to a syscall | One checked copy-in/copy-out path, using the CPU's unprivileged load/store instructions. These CPUs lack PAN, which would block accidental access in hardware | B5 | Planned |
 | B-2 | Changing an argument after it was checked (TOCTOU) | Copy into the kernel once, then check and use only the copy | B5 | Planned |
 | B-3 | Malformed syscall arguments | Parsed into typed values at the boundary; fuzzed | B5 | Planned |
-| B-4 | Crashing the kernel through a panic | No panic reachable from user input: return errors, kill only the offender | B4, B5 | Partial: no explicit crash points left in the core; a kernel crash or fault stops the machine for good (tested). Running out of memory still crashes |
+| B-4 | Crashing the kernel through a panic | No panic reachable from user input: return errors, kill only the offender | B4, B5 | Partial: crashes and faults stop the machine for good (tested). A refused request can be survived, but code that does not check, including the core, still stops the machine |
 | B-5 | Kernel data leaking out (addresses, registers, padding) | Registers cleared on return to user mode; no kernel addresses shown to programs | B2, B5 | Planned |
 | B-6 | Races in the kernel | Clear lock ownership, invariant checks; matters more with multicore | B4 | Planned |
 
@@ -60,7 +60,7 @@ Status: Planned, Partial, Tested, or Gap (known, not defended).
 | C2 | Gaining privileges | Capabilities (D32): no access that was not handed over | B5 | Planned |
 | C3 | Confused deputy (tricking a privileged program into misusing its access) | Capabilities (D32): the request carries its own access | B5, B7 | Planned |
 | C4 | Child processes inheriting too much | `spawn` lists exactly what the child gets (D34) | B5 | Planned |
-| C5 | Using up CPU, memory or process slots | Preemption, plus per-process limits | B4, B5 | Partial: process count capped, tested with a fork bomb on the Mac. Gaps: name length and memory per process are not limited |
+| C5 | Using up CPU, memory or process slots | Preemption, plus per-process limits | B4, B5 | Partial: process count and name length capped, so the process table has a known maximum that fits (tested). Memory per process: B5 |
 
 ### Files, programs and supply chain
 | # | Attack | Planned defense | Where | Status |
@@ -77,7 +77,7 @@ Status: Planned, Partial, Tested, or Gap (known, not defended).
 | E1 | Spectre-type CPU leaks | The Pi 4's CPU is affected by several variants; the Pi 3B's simpler CPU is reported not to be. Mitigations to be studied | B5+ | Gap for now |
 | E2 | Swapping or editing the SD card | Needs signed boot, planned for later (D35). The Pi 4 offers it; the Pi 3B has no equivalent we can rely on | Later | Gap |
 | E3 | Stealing the SD card to read its data | Encrypted storage | Later | Gap |
-| E4a | A program using the GPU or a DMA device to reach memory it was not given | Every route closed to programs (D38, below) | B3, B5 | Planned |
+| E4a | A program using the GPU or a DMA device to reach memory it was not given | Every route closed to programs (D38, below) | B3, B5 | Partial: the kernel maps only the device pages it uses, and touching the DMA controller faults (tested). The GPU mailbox shares a page with the interrupt controller, so the kernel itself could reach it. Programs: B5 |
 | E4b | The GPU firmware itself being malicious or buggy | Cannot be prevented on the Pi. Smallest firmware, replaced only through signed boot on a Pi 4 | Later | Gap on the Pi, reduced only |
 | E5 | Physical attacks (bus probing, fault injection, power analysis) | Proposed out of scope | - | Gap |
 
@@ -109,6 +109,28 @@ removed. All of this has run in QEMU only, not yet on a real Pi.
 
 Not tested: an interrupt from an unexpected device, garbled serial input,
 and the Pi 4, which has no interrupts yet (D54).
+
+## Kernel memory (B3)
+
+Each was attacked by a test, and the test was seen to fail with the defense
+removed.
+
+| Attack or fault | Defense |
+|---|---|
+| Changing the kernel's code or constants | Read-only |
+| Running data as code | Not runnable, enforced twice |
+| Stack overflow, or running off the heap | Unmapped gap next to each, reported as such |
+| Using a null or leftover low address | The whole low half is switched off until programs need it |
+| Reaching devices the kernel does not use | Not mapped |
+| Finding secrets in reused memory | Wiped when freed |
+| Asking for more memory than exists | Refused |
+
+Known gaps:
+- For a moment during boot, before the real rules are on, the first 4 MB is
+  writable and runnable. Nothing from outside has been read at that point.
+- The kernel can reach all free memory at a predictable address (D60).
+- Writing past one heap allocation into the next is not detected.
+- Data copied to the stack or registers is not wiped.
 
 ## The GPU and DMA path (D38)
 

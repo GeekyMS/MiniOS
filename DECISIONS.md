@@ -356,3 +356,40 @@ interrupts, and gets them only if Raza ends up with one.
   terminal on the other end misbehave.
 - Work done per interrupt and per pass of the main loop is bounded, so
   constant input cannot take over the kernel (found by testing).
+
+# B3: memory
+
+## D56. The kernel lives at high addresses (Raza)
+Programs will get the low addresses. The address itself is not the
+protection: every page is marked kernel-only and the processor checks each
+access. **Rejected:** staying at low addresses, which means moving in B5.
+
+## D57. Out of memory refuses the request (Raza)
+The machine stops only if the kernel itself cannot continue. **Rejected:**
+always stopping, which lets a program crash the system.
+
+## D58. Memory is wiped when freed (Raza)
+And once before its first use, so nothing from before boot is seen.
+**Rejected:** wiping only when handed out (secrets linger), or both.
+
+## D59. No `unsafe` unless it is impossible without it (Raza)
+Tightens D47: being in a hardware module is not a reason by itself. The
+memory manager's decisions are safe Rust working with numbers. Only turning
+a number into memory, and the processor instructions, are `unsafe`, in
+`arch`. A test fails if the amount of `unsafe` grows. **Rejected:** a new
+module that may use it; an outside library.
+
+## D60. Memory details (Default)
+- The kernel uses the first 512 MB of memory, and the kernel heap is 1 MB.
+  The GPU takes its share from the top of the first 1 GB; using more memory
+  means asking its firmware how much is left.
+- All free memory is mapped for the kernel, writable and never runnable.
+  Once programs exist, the kernel can therefore still reach their memory
+  directly. To be reconsidered in B5.
+- The heap keeps its records away from the memory it hands out, so writing
+  past an allocation cannot corrupt them. Freeing something that is not an
+  allocation stops the kernel.
+- Only the four device pages in use are mapped.
+- The kernel checks its own page rules at every boot.
+- Process names are at most 64 bytes, so a full process table has a known
+  maximum size. It fits in the kernel heap.

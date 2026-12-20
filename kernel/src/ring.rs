@@ -7,7 +7,7 @@ pub struct Ring<const N: usize> {
     /// How many bytes were ever read and written. Their difference is how
     /// many are waiting.
     // WHY: each counter has a single writer, so plain loads and stores are
-    // enough. Read-modify-write atomics are not reliable with the MMU off.
+    // enough. That keeps the interrupt handler from ever having to retry.
     read: AtomicUsize,
     written: AtomicUsize,
     lost: AtomicU32,

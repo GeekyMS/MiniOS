@@ -9,10 +9,13 @@ pub enum TableError {
     InvalidNice,
     /// The table is at its limit. Exited processes count until removed.
     TooManyProcesses,
+    NameTooLong,
 }
 
 /// How many processes can exist at once unless the caller picks a limit.
 pub const DEFAULT_MAX_PROCESSES: usize = 256;
+/// With the process limit, this bounds how much memory the table can use.
+pub const MAX_NAME_BYTES: usize = 64;
 
 /// Owns every `ProcessRecord` in the system, including each record's
 /// backend handle. `ReadyQueue` only ever refers to a record by `ProcId`,
@@ -37,11 +40,14 @@ impl ProcessTable {
         self.max = max;
     }
 
-    /// Whether a process with this nice could be inserted now; returns its
+    /// Whether a process like this could be inserted now; returns its
     /// weight. Lets callers check before doing anything costly.
     // WHY: without a limit, one program could create processes until the
     // kernel runs out of memory (attack C5 in SECURITY.md).
-    pub fn check_insert(&self, nice: i8) -> Result<u32, TableError> {
+    pub fn check_insert(&self, name: &str, nice: i8) -> Result<u32, TableError> {
+        if name.len() > MAX_NAME_BYTES {
+            return Err(TableError::NameTooLong);
+        }
         let weight = nice_to_weight(nice).ok_or(TableError::InvalidNice)?;
         if self.records.len() >= self.max {
             return Err(TableError::TooManyProcesses);
@@ -60,10 +66,11 @@ impl ProcessTable {
     ) -> Result<ProcId, TableError> {
         // Validate before consuming an id, so a rejected insert doesn't
         // burn one.
-        let weight = self.check_insert(nice)?;
+        let name = name.into();
+        let weight = self.check_insert(&name, nice)?;
         let id = ProcId::new(self.next_id);
         self.next_id = self.next_id.checked_add(1).ok_or(TableError::IdOverflow)?;
-        let record = ProcessRecord::new(id, name.into(), nice, weight, backend);
+        let record = ProcessRecord::new(id, name, nice, weight, backend);
         self.records.insert(id, record);
         Ok(id)
     }

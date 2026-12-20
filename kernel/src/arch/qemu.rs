@@ -4,7 +4,11 @@
 compile_error!("test features must not be used in a release build (D49)");
 
 #[cfg_attr(
-    not(any(feature = "test-selfcheck", feature = "test-registers")),
+    not(any(
+        feature = "test-selfcheck",
+        feature = "test-registers",
+        feature = "test-memory"
+    )),
     allow(dead_code)
 )]
 pub fn exit(code: u64) -> ! {

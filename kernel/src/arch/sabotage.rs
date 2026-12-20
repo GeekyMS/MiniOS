@@ -56,10 +56,13 @@ pub fn wake_other_cores() {
         fn _start();
     }
     for core in 1..4 {
-        let slot = core::ptr::without_provenance_mut::<u64>(0xd8 + 8 * core);
+        let slot =
+            core::ptr::without_provenance_mut::<u64>(crate::paging::KERNEL_BASE + 0xd8 + 8 * core);
         // SAFETY: the firmware's wait loop reads each core's start address
         // from this slot; nothing else uses it.
-        unsafe { slot.write_volatile(_start as *const () as u64) };
+        unsafe {
+            slot.write_volatile(_start as *const () as u64 - crate::paging::KERNEL_BASE as u64)
+        };
     }
     // SAFETY: wakes cores waiting in `wfe`, touches no memory of ours.
     unsafe { asm!("dsb sy", "sev", options(nostack)) };
@@ -89,4 +92,61 @@ pub fn registers_survive_interrupts() -> bool {
         );
     }
     damage == 0
+}
+
+fn poke(address: usize) {
+    // SAFETY: deliberately not sound: it must fault.
+    unsafe { core::ptr::with_exposed_provenance_mut::<u32>(address).write_volatile(0) };
+}
+
+/// Overwrites the kernel's own code.
+pub fn write_code() {
+    poke(poke as fn(usize) as usize);
+}
+
+/// Overwrites a constant.
+pub fn write_constant() {
+    static CONSTANT: u32 = 1;
+    poke((&raw const CONSTANT).expose_provenance());
+}
+
+/// Puts an instruction (`ret`) in ordinary memory and runs it.
+pub fn run_data() {
+    let data = alloc::boxed::Box::new(0xd65f_03c0_u32);
+    // SAFETY: deliberately not sound: it must fault.
+    let code: extern "C" fn() = unsafe { core::mem::transmute(&raw const *data) };
+    code();
+}
+
+pub fn read_null() {
+    // SAFETY: deliberately not sound: it must fault.
+    unsafe { core::ptr::without_provenance::<u32>(0).read_volatile() };
+}
+
+/// Writes past the end of the heap.
+pub fn overflow_heap() {
+    poke(heap().as_ptr_range().end.expose_provenance());
+}
+
+fn heap() -> &'static [core::sync::atomic::AtomicU8] {
+    let (start, size) = super::memory::heap_area();
+    // SAFETY: the heap is always mapped. Tests only look while nothing else
+    // is running.
+    unsafe { core::slice::from_raw_parts(start.cast(), size) }
+}
+
+/// How many times `pattern` is anywhere in the kernel heap.
+pub fn count_in_heap(pattern: [u8; 8]) -> usize {
+    use core::sync::atomic::Ordering::Relaxed;
+    heap()
+        .windows(8)
+        .filter(|w| w.iter().zip(pattern).all(|(a, b)| a.load(Relaxed) == b))
+        .count()
+}
+
+/// Looks at physical memory no matter who owns it.
+pub fn peek(physical: usize) -> u8 {
+    let address = crate::paging::KERNEL_BASE + physical;
+    // SAFETY: tests only pass mapped memory that nobody is writing to.
+    unsafe { core::ptr::with_exposed_provenance::<u8>(address).read_volatile() }
 }

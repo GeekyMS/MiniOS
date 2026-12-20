@@ -190,7 +190,8 @@ impl Manager {
         now_ms: u64,
     ) -> Result<ProcId, ManagerError> {
         // Check before spawning, so a rejected request never starts a process.
-        self.table.check_insert(nice)?;
+        let name = name.into();
+        self.table.check_insert(&name, nice)?;
         let handle = exec_of(&mut self.exec)?.spawn(burst_ms)?;
         let result = self.add(name, nice, Backend::External { handle }, now_ms);
         if result.is_err() {
@@ -1257,6 +1258,18 @@ mod tests {
             .count();
         assert_eq!(made, crate::process_table::DEFAULT_MAX_PROCESSES);
         assert!(m.check_invariants().is_ok());
+    }
+
+    #[test]
+    fn an_overlong_name_is_refused_before_anything_is_spawned() {
+        let (mut m, fake) = with_fake();
+        let longest = "x".repeat(crate::process_table::MAX_NAME_BYTES);
+        let too_long = longest.clone() + "x";
+        let refused = Err(ManagerError::Table(TableError::NameTooLong));
+        assert_eq!(m.add(too_long.clone(), 0, backend(), 0), refused);
+        assert_eq!(m.add_external(too_long, 0, 100, 0), refused);
+        assert!(fake.calls().is_empty());
+        assert!(m.add(longest, 0, backend(), 0).is_ok());
     }
 
     #[test]

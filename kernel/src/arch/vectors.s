@@ -69,7 +69,7 @@ __fatal:
     mrs     x2, far_el1
     stp     x1, x2, [x0, #272]
 
-    ldr     x1, =__crash_stack_top
+    ldr     x1, =__crash_stack_end
     mov     sp, x1
     mov     x29, xzr
     mov     x30, xzr
@@ -113,6 +113,3 @@ __irq:
 .balign 16
 __crash_frame:
     .skip   304
-__crash_stack:
-    .skip   16384
-__crash_stack_top:

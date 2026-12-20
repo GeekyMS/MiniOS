@@ -2,6 +2,9 @@
 #![cfg_attr(target_os = "none", no_std, no_main)]
 #![deny(unsafe_code)]
 
+#[cfg(target_os = "none")]
+extern crate alloc;
+
 // Only these two may contain `unsafe` (D47).
 #[cfg(target_os = "none")]
 #[allow(unsafe_code)]
@@ -22,7 +25,21 @@ mod interrupts;
 #[cfg(target_os = "none")]
 #[forbid(unsafe_code)]
 mod kmain;
-// Also built on the Mac, where its tests run.
+// The rest are also built on the Mac, where their tests run.
+#[cfg(any(test, target_os = "none"))]
+#[forbid(unsafe_code)]
+// Nothing takes whole frames until programs do (B5), except the tests.
+#[cfg_attr(not(feature = "test-memory"), allow(dead_code))]
+mod frames;
+#[cfg(any(test, target_os = "none"))]
+#[forbid(unsafe_code)]
+mod heap;
+#[cfg(all(target_os = "none", feature = "test-memory"))]
+#[forbid(unsafe_code)]
+mod memcheck;
+#[cfg(any(test, target_os = "none"))]
+#[forbid(unsafe_code)]
+mod paging;
 #[cfg(any(test, all(target_os = "none", not(feature = "pi4"))))]
 #[forbid(unsafe_code)]
 mod ring;

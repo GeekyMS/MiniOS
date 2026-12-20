@@ -1,4 +1,6 @@
-// First code to run. The firmware enters at EL2 with the MMU off.
+// First code to run. The firmware enters at EL2 with the MMU off, so this
+// runs at physical addresses. `adr` and `adrp` give physical addresses here,
+// `ldr x, =symbol` the kernel's final ones.
 .section .text.boot, "ax"
 .global _start
 _start:
@@ -17,6 +19,7 @@ _start:
     // Until the serial port works, any exception just stops the core.
     adr     x0, __park_vectors
     msr     vbar_el2, x0
+    ldr     x0, =__park_vectors
     msr     vbar_el1, x0
 
     // EL1 is 64-bit (RW, bit 31). Calls to EL2 and, through TSC (bit 19), to
@@ -30,21 +33,46 @@ _start:
     msr     cnthctl_el2, x0
     msr     cntvoff_el2, xzr
 
-    // Known EL1 state: MMU and caches off, floating point trapped (D44).
-    ldr     x0, =0x30d00800
-    msr     sctlr_el1, x0
-    msr     cpacr_el1, xzr
+    msr     cpacr_el1, xzr              // floating point trapped (D44)
 
-    ldr     x0, =__stack_top
+    // Zero everything that is not loaded: variables, stacks and heap.
+    adrp    x0, __bss_start
+    add     x0, x0, :lo12:__bss_start
+    adrp    x1, __heap_end
+1:  stp     xzr, xzr, [x0], #16
+    cmp     x0, x1
+    b.lo    1b
+
+    // Temporary page tables: the first 4 MB, at its physical address and at
+    // KERNEL_BASE. Nothing is protected yet; `memory::init` replaces them
+    // with the real rules before anything else happens.
+    adrp    x0, __boot_level_1
+    adrp    x1, __boot_level_2
+    orr     x2, x1, #3                  // link to the next table
+    str     x2, [x0]
+    mov     x2, #0x701                  // 2 MB block, normal memory
+    str     x2, [x1]
+    add     x2, x2, #0x200000
+    str     x2, [x1, #8]
+    msr     ttbr0_el1, x0
+    msr     ttbr1_el1, x0
+    mov     x0, #0x04ff                 // type 0: cached, type 1: device
+    msr     mair_el1, x0
+    // 4 KB pages, 39-bit addresses in both halves, cached table walks.
+    ldr     x0, =0xb5193519
+    msr     tcr_el1, x0
+    dsb     sy
+    ic      iallu
+    tlbi    alle1
+    dsb     sy
+    isb
+
+    // EL1 starts with the MMU, caches and stack alignment checks on.
+    ldr     x0, =0x30d0180d
+    msr     sctlr_el1, x0
+    ldr     x0, =__stack_end
     msr     sp_el1, x0
 
-    ldr     x0, =__bss_start
-    ldr     x1, =__bss_end
-1:  cmp     x0, x1
-    b.hs    2f
-    stp     xzr, xzr, [x0], #16
-    b       1b
-2:
     mov     x0, #0x3c5                  // EL1, its own stack, interrupts masked
     msr     spsr_el2, x0
     ldr     x0, =rust_entry
@@ -67,3 +95,10 @@ __park_vectors:
     msr     daifset, #0xf
     b       __park
 .endr
+
+.section .bss
+.balign 4096
+__boot_level_1:
+    .skip   4096
+__boot_level_2:
+    .skip   4096

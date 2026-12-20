@@ -47,6 +47,12 @@ fn cargo_build(name: &str, args: &[&str]) -> Command {
     cmd
 }
 
+/// The kernel is at its physical address until the MMU is on, and far above
+/// it afterwards.
+fn physical(address: u64) -> u64 {
+    address & ((1 << 39) - 1)
+}
+
 struct Kernel {
     elf: PathBuf,
     image: PathBuf,
@@ -78,7 +84,7 @@ impl Kernel {
     fn park_loop(&self) -> std::ops::Range<u64> {
         let symbols = run(Command::new(llvm_tool("llvm-nm")).arg(&self.elf));
         let line = symbols.lines().find(|l| l.ends_with(" __park")).unwrap();
-        let start = u64::from_str_radix(line.split(' ').next().unwrap(), 16).unwrap();
+        let start = physical(u64::from_str_radix(line.split(' ').next().unwrap(), 16).unwrap());
         start..start + 8
     }
 
@@ -103,6 +109,10 @@ struct Qemu {
 
 impl Qemu {
     fn boot(machine: &str, kernel: &Path) -> Self {
+        Self::boot_with(machine, kernel, &[])
+    }
+
+    fn boot_with(machine: &str, kernel: &Path, extra: &[String]) -> Self {
         let serial = kernel.with_extension(format!("{machine}.serial"));
         let _ = fs::remove_file(&serial);
         // Socket paths have a small length limit, so not in `target`.
@@ -124,6 +134,7 @@ impl Qemu {
             .args(["-serial", "chardev:s"])
             .arg("-kernel")
             .arg(kernel)
+            .args(extra)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
@@ -189,7 +200,11 @@ impl Qemu {
     /// times that they stay there.
     fn assert_stopped(&mut self, cores: std::ops::Range<usize>, kernel: &Kernel) {
         let park = kernel.park_loop();
-        let parked = |pcs: &[u64]| pcs[cores.clone()].iter().all(|pc| park.contains(pc));
+        let parked = |pcs: &[u64]| {
+            pcs[cores.clone()]
+                .iter()
+                .all(|pc| park.contains(&physical(*pc)))
+        };
         let start = Instant::now();
         loop {
             let pcs = self.core_positions();
@@ -323,30 +338,109 @@ fn a_flood_of_input_cannot_crash_or_stall_the_kernel() {
     assert!(output.bytes().all(clean), "control codes got out");
 }
 
-#[test]
-fn faults_are_reported_and_stop_the_kernel() {
-    let cases = [
-        ("test-fault", "floating point in the kernel"),
-        ("test-bad-address", "bad memory access"),
-        // Reported from the emergency stack, as the normal one is gone.
-        ("test-bad-stack", "bad memory access"),
-    ];
+/// Checks that each misbehaviour gets the report it should.
+fn check_faults(cases: &[(&str, &str)]) {
     for (features, kind) in cases {
         let report = crash_report(features);
-        assert!(
-            report.contains(&format!("KERNEL FAULT: {kind}")),
-            "{report}"
-        );
+        let expected = format!("KERNEL FAULT: {kind}\r\n");
+        assert!(report.contains(&expected), "{features}: {report}");
         assert!(report.contains("  x30 "), "{report}");
     }
-    assert!(crash_report("test-bad-address").contains("address   0x0000000090000000"));
+}
+
+#[test]
+fn faults_are_reported_and_stop_the_kernel() {
+    check_faults(&[
+        ("test-fault", "floating point in the kernel"),
+        ("test-bad-address", "used memory that is not there"),
+        // Reported from the emergency stack, as the normal one is gone.
+        ("test-bad-stack", "used memory that is not there"),
+    ]);
+    assert!(crash_report("test-bad-address").contains("address   0xffffff8090000000"));
+}
+
+#[test]
+fn the_kernel_cannot_change_its_code_or_run_its_data() {
+    check_faults(&[
+        ("test-write-code", "wrote to read-only memory"),
+        ("test-write-constant", "wrote to read-only memory"),
+        ("test-run-data", "tried to run something that is not code"),
+    ]);
+}
+
+#[test]
+fn memory_the_kernel_does_not_need_is_out_of_reach() {
+    check_faults(&[
+        ("test-null", "used memory that is not there"),
+        ("test-dma", "used memory that is not there"),
+        ("test-stack-overflow", "ran off a stack or the heap"),
+        ("test-heap-overflow", "ran off a stack or the heap"),
+    ]);
+}
+
+#[test]
+fn kernel_memory_is_wiped_refused_and_big_enough() {
+    let k = Kernel::build("memory", &["--features", "test-memory"]);
+    // Junk in all memory the kernel image does not occupy, as if left over
+    // from another system.
+    let junk = k.image.with_extension("junk");
+    let image_end = 0x8_0000 + fs::metadata(&k.image).unwrap().len();
+    let from = image_end.next_multiple_of(4096);
+    fs::write(&junk, vec![0xaa; (0x50_0000 - from) as usize]).unwrap();
+    let loader = format!("loader,file={},addr={from:#x},force-raw=on", junk.display());
+    let mut q = Qemu::boot_with("raspi3b", &k.image, &["-device".into(), loader]);
+    assert_eq!(q.exit_code(), 0, "{}", q.output());
+    assert_eq!(q.output().matches("ok  ").count(), 7, "{}", q.output());
+}
+
+/// Every use of `unsafe` in the real kernel. Adding one means changing this
+/// list, and first being sure there is no way without it (D59).
+#[test]
+fn no_new_unsafe_has_crept_in() {
+    let expected = [
+        ("arch/mod.rs", 9),
+        ("arch/memory.rs", 7),
+        ("arch/timer.rs", 3),
+        ("board/mmio.rs", 2),
+    ];
+    let src = root().join("kernel/src");
+    let mut dirs = vec![src.clone()];
+    let mut found = Vec::new();
+    while let Some(dir) = dirs.pop() {
+        for entry in fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                dirs.push(path);
+                continue;
+            }
+            let name = path.strip_prefix(&src).unwrap().display().to_string();
+            // Never part of a real kernel.
+            if name.ends_with(".s") || name == "arch/sabotage.rs" || name == "arch/qemu.rs" {
+                continue;
+            }
+            let text = fs::read_to_string(&path).unwrap();
+            let count = text
+                .lines()
+                .map(|l| l.split("//").next().unwrap())
+                .flat_map(|l| l.split(|c: char| !c.is_alphanumeric() && c != '_'))
+                .filter(|w| *w == "unsafe")
+                .count();
+            if count > 0 {
+                found.push((name, count));
+            }
+        }
+    }
+    found.sort();
+    let mut expected = expected.map(|(n, c)| (n.to_string(), c));
+    expected.sort();
+    assert_eq!(found, expected);
 }
 
 #[test]
 fn release_crash_reports_give_nothing_away() {
     let fault = crash_report("test-bad-address,test-release-report");
     assert!(
-        fault.ends_with("\r\nKERNEL FAULT: bad memory access\r\nstopped\r\n"),
+        fault.ends_with("\r\nKERNEL FAULT: used memory that is not there\r\nstopped\r\n"),
         "{fault}"
     );
     let panic = crash_report("test-panic,test-release-report");
@@ -406,7 +500,7 @@ fn boot_leaves_the_processor_in_the_promised_state() {
     assert!(k.semihosting_calls() > 0, "the release check finds nothing");
     let mut q = Qemu::boot("raspi3b", &k.image);
     assert_eq!(q.exit_code(), 0, "{}", q.output());
-    assert_eq!(q.output().matches("ok  ").count(), 4, "{}", q.output());
+    assert_eq!(q.output().matches("ok  ").count(), 5, "{}", q.output());
 }
 
 #[test]

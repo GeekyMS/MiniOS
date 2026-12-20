@@ -1,21 +1,20 @@
 //! The PL011 serial port on GPIO pins 14 and 15. Input needs interrupts, so
 //! it is on only where those are supported (D54).
-use core::ptr::{read_volatile, write_volatile};
-
 use super::chosen::PERIPHERALS;
+use super::mmio::Register;
 
-const GPFSEL1: usize = PERIPHERALS + 0x20_0004;
+const GPFSEL1: Register = Register::at(PERIPHERALS + 0x20_0004);
 const UART: usize = PERIPHERALS + 0x20_1000;
-const DR: usize = UART;
-const FR: usize = UART + 0x18;
-const IBRD: usize = UART + 0x24;
-const FBRD: usize = UART + 0x28;
-const LCRH: usize = UART + 0x2c;
-const CR: usize = UART + 0x30;
+const DR: Register = Register::at(UART);
+const FR: Register = Register::at(UART + 0x18);
+const IBRD: Register = Register::at(UART + 0x24);
+const FBRD: Register = Register::at(UART + 0x28);
+const LCRH: Register = Register::at(UART + 0x2c);
+const CR: Register = Register::at(UART + 0x30);
 #[cfg(not(feature = "pi4"))]
 const FR_RX_EMPTY: u32 = 1 << 4;
-const IMSC: usize = UART + 0x38;
-const ICR: usize = UART + 0x44;
+const IMSC: Register = Register::at(UART + 0x38);
+const ICR: Register = Register::at(UART + 0x44);
 
 const FR_BUSY: u32 = 1 << 3;
 const FR_TX_FULL: u32 = 1 << 5;
@@ -24,60 +23,48 @@ const FR_TX_FULL: u32 = 1 << 5;
 /// cannot hang the kernel.
 const MAX_POLLS: u32 = 1_000_000;
 
-fn read(reg: usize) -> u32 {
-    // SAFETY: private, and only called with the aligned device register
-    // addresses above, which are valid on the board checked at boot.
-    unsafe { read_volatile(reg as *const u32) }
-}
-
-fn write(reg: usize, value: u32) {
-    // SAFETY: as in `read`. None of these registers can start DMA or
-    // otherwise touch memory.
-    unsafe { write_volatile(reg as *mut u32, value) }
-}
-
 fn wait_while(flag: u32) -> bool {
-    (0..MAX_POLLS).any(|_| read(FR) & flag == 0)
+    (0..MAX_POLLS).any(|_| FR.read() & flag == 0)
 }
 
 /// 115200 baud, 8 bits, no parity, assuming the firmware's default 48 MHz
 /// UART clock.
 pub fn init() {
     wait_while(FR_BUSY);
-    write(CR, 0);
+    CR.write(0);
     // Pins 14 and 15 to function ALT0 (0b100), the PL011.
-    let pins = read(GPFSEL1) & !(0o77 << 12);
-    write(GPFSEL1, pins | (0o44 << 12));
-    write(IMSC, 0);
-    write(ICR, 0x7ff);
-    write(IBRD, 26);
-    write(FBRD, 3);
-    write(LCRH, (0b11 << 5) | (1 << 4)); // 8 bits, FIFO on
-    write(CR, (1 << 8) | 1); // transmit only
+    let pins = GPFSEL1.read() & !(0o77 << 12);
+    GPFSEL1.write(pins | (0o44 << 12));
+    IMSC.write(0);
+    ICR.write(0x7ff);
+    IBRD.write(26);
+    FBRD.write(3);
+    LCRH.write((0b11 << 5) | (1 << 4)); // 8 bits, FIFO on
+    CR.write((1 << 8) | 1); // transmit only
 }
 
 /// Starts listening. Each arrival raises an interrupt.
 #[cfg(not(feature = "pi4"))]
 pub fn enable_input() {
-    const GPPUD: usize = PERIPHERALS + 0x20_0094;
-    const GPPUDCLK0: usize = PERIPHERALS + 0x20_0098;
+    const GPPUD: Register = Register::at(PERIPHERALS + 0x20_0094);
+    const GPPUDCLK0: Register = Register::at(PERIPHERALS + 0x20_0098);
     // Pull the input pin up, so that an unconnected cable does not look like
     // endless input. The delays (at least 150 cycles) are the hardware's.
-    write(GPPUD, 2);
+    GPPUD.write(2);
     pause();
-    write(GPPUDCLK0, 1 << 15);
+    GPPUDCLK0.write(1 << 15);
     pause();
-    write(GPPUD, 0);
-    write(GPPUDCLK0, 0);
+    GPPUD.write(0);
+    GPPUDCLK0.write(0);
 
-    write(IMSC, (1 << 4) | (1 << 6)); // data waiting, or line gone quiet
-    write(CR, (1 << 9) | (1 << 8) | 1);
+    IMSC.write((1 << 4) | (1 << 6)); // data waiting, or line gone quiet
+    CR.write((1 << 9) | (1 << 8) | 1);
 }
 
 #[cfg(not(feature = "pi4"))]
 fn pause() {
     for _ in 0..200 {
-        read(FR);
+        FR.read();
     }
 }
 
@@ -97,10 +84,10 @@ pub fn receive(mut take: impl FnMut(Received)) {
     // Bounded, so that constant input cannot keep us in the handler. If some
     // is left the port raises the interrupt again.
     for _ in 0..32 {
-        if read(FR) & FR_RX_EMPTY != 0 {
+        if FR.read() & FR_RX_EMPTY != 0 {
             break;
         }
-        let word = read(DR);
+        let word = DR.read();
         let byte = word as u8;
         take(match (word >> 8) & 0xf {
             0 => Received::Byte(byte),
@@ -108,13 +95,13 @@ pub fn receive(mut take: impl FnMut(Received)) {
             _ => Received::Bad,
         });
     }
-    write(ICR, 0x780); // the line error flags
+    ICR.write(0x780); // the line error flags
 }
 
 /// Sends one byte, or drops it if the port is stuck.
 pub fn send(byte: u8) {
     if wait_while(FR_TX_FULL) {
-        write(DR, u32::from(byte));
+        DR.write(u32::from(byte));
     }
 }
 
@@ -126,5 +113,11 @@ pub fn flush() {
 /// Reads an address where this board has no memory or device.
 #[cfg(feature = "test-bad-address")]
 pub fn touch_nothing() {
-    read(0x9000_0000);
+    Register::at(0x9000_0000).read();
+}
+
+/// Reads a register of the DMA controller, which could copy any memory.
+#[cfg(feature = "test-dma")]
+pub fn touch_dma() {
+    Register::at(PERIPHERALS + 0x7000).read();
 }

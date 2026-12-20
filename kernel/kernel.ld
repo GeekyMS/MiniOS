@@ -1,25 +1,50 @@
-/* The Pi firmware loads the kernel at 0x80000 and jumps to its first byte. */
-ENTRY(_start)
+/* The Pi firmware loads the kernel at physical 0x80000 and jumps to its first
+   byte. The kernel's own addresses are KERNEL_BASE higher (see paging.rs). */
+KERNEL_BASE = 0xffffff8000000000;
+ENTRY(_start_physical)
 
 SECTIONS
 {
-    . = 0x80000;
-    /* The stack grows down from here, into memory that is otherwise unused.
-       There is no guard page until the MMU is on (B3). */
-    __stack_top = .;
+    . = KERNEL_BASE + 0x80000;
+    __text_start = .;
+    .text : AT(ADDR(.text) - KERNEL_BASE) { KEEP(*(.text.boot)) *(.text .text.*) }
+    . = ALIGN(4096);
+    __text_end = .;
 
-    .text : { KEEP(*(.text.boot)) *(.text .text.*) }
+    .rodata : AT(ADDR(.rodata) - KERNEL_BASE) {
+        *(.rodata .rodata.* .data.rel.ro .data.rel.ro.* .got .got.*)
+    }
     . = ALIGN(4096);
-    .rodata : { *(.rodata .rodata.*) }
+    __rodata_end = .;
+
+    .data : AT(ADDR(.data) - KERNEL_BASE) { *(.data .data.*) }
     . = ALIGN(4096);
-    .data : { *(.data .data.*) }
-    . = ALIGN(16);
-    .bss (NOLOAD) : {
+    .bss (NOLOAD) : AT(ADDR(.bss) - KERNEL_BASE) {
         __bss_start = .;
         *(.bss .bss.* COMMON)
-        . = ALIGN(16);
-        __bss_end = .;
     }
+    . = ALIGN(4096);
+    __data_end = .;
+
+    /* Each area below has an unmapped guard page on both sides. */
+    . += 4096;
+    __stack_start = .;
+    . += 64K;
+    __stack_end = .;
+    . += 4096;
+    __crash_stack_start = .;
+    . += 16K;
+    __crash_stack_end = .;
+    . += 4096;
+    __heap_start = .;
+    . += 1M;
+    __heap_end = .;
+    . += 4096;
+    __image_end = .;
 
     /DISCARD/ : { *(.comment) *(.eh_frame*) *(.note*) }
 }
+
+_start_physical = _start - KERNEL_BASE;
+/* boot.s maps this much to get started. */
+ASSERT(__image_end - KERNEL_BASE <= 4M, "kernel too big for the boot page tables")

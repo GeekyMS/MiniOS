@@ -2,6 +2,7 @@
 //! is allowed (D47); everything public here is safe to call.
 use core::arch::{asm, global_asm};
 
+pub mod memory;
 #[cfg(feature = "qemu-test")]
 pub mod qemu;
 #[cfg(feature = "qemu-test")]
@@ -37,13 +38,21 @@ pub struct Fault {
 
 impl Fault {
     pub fn kind(&self) -> &'static str {
+        // Was the memory there, but not for this?
+        let permission = self.syndrome & 0b11_1100 == 0b00_1100;
+        let writing = self.syndrome & (1 << 6) != 0;
         match (self.vector, (self.syndrome >> 26) & 0x3f) {
             (4, 0x00) => "unknown or forbidden instruction",
             (4, 0x07) => "floating point in the kernel",
             (4, 0x0e) => "illegal processor state",
-            (4, 0x21) => "ran code at a bad address",
+            (4, 0x21) if permission => "tried to run something that is not code",
+            (4, 0x21) => "ran code at an address that is not there",
             (4, 0x22) => "misaligned code address",
-            (4, 0x25) => "bad memory access",
+            (4, 0x25) if memory::is_guard_page(self.address as usize) => {
+                "ran off a stack or the heap"
+            }
+            (4, 0x25) if permission && writing => "wrote to read-only memory",
+            (4, 0x25) => "used memory that is not there",
             (4, 0x26) => "misaligned stack",
             (4, 0x3c) => "breakpoint",
             (4, _) => "unexpected exception",
@@ -60,17 +69,13 @@ extern "C" fn rust_fault(fault: &Fault) -> ! {
 }
 
 /// Called by `vectors.s` for every interrupt, with interrupts masked.
-#[cfg(not(feature = "pi4"))]
 #[unsafe(no_mangle)]
 extern "C" fn rust_irq() {
-    crate::interrupts::handle()
-}
-
-/// Never enabled on this board (D54), so getting here is a bug.
-#[cfg(feature = "pi4")]
-#[unsafe(no_mangle)]
-extern "C" fn rust_irq() {
-    panic!("interrupt on a board without interrupt support")
+    #[cfg(not(feature = "pi4"))]
+    crate::interrupts::handle();
+    // Never enabled on this board (D54), so getting here is a bug.
+    #[cfg(feature = "pi4")]
+    panic!("interrupt on a board without interrupt support");
 }
 
 /// From now on faults are reported. Needs a working serial port.
@@ -98,7 +103,8 @@ pub fn wait_for_interrupt() {
     unsafe { asm!("wfi", options(nostack, preserves_flags)) };
 }
 
-/// Called by `boot.s` on core 0, at EL1, with a stack and zeroed `.bss`.
+/// Called by `boot.s` on core 0, at EL1, with a stack, zeroed `.bss` and the boot
+/// page tables.
 #[unsafe(no_mangle)]
 extern "C" fn rust_entry() -> ! {
     crate::kmain::kernel_main()

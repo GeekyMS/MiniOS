@@ -8,7 +8,8 @@ pub fn run() -> ! {
         ("kernel runs at EL1", arch::current_el() == 1),
         ("interrupts are masked", arch::daif() == 0xf << 6),
         ("floating point is off", (arch::cpacr() >> 20) & 3 == 0),
-        ("MMU is off until B3", arch::sctlr() & 1 == 0),
+        ("memory rules are on", arch::sctlr() & 1 == 1),
+        ("writable memory never runs", arch::sctlr() & (1 << 19) != 0),
     ];
     let mut failed = 0;
     for (name, ok) in checks {

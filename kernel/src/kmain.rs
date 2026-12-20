@@ -8,6 +8,10 @@ pub fn kernel_main() -> ! {
     if arch::cpu_part() != board::CPU_PART {
         arch::halt();
     }
+    // Before this works there is no way to say what went wrong.
+    if arch::memory::init().is_err() {
+        arch::halt();
+    }
     board::uart::init();
     arch::enable_fault_reports();
 
@@ -16,6 +20,15 @@ pub fn kernel_main() -> ! {
         "board: {}, privilege level: EL{}",
         board::NAME,
         arch::current_el()
+    );
+
+    if let Err(why) = arch::memory::audit() {
+        panic!("memory rules: {why}");
+    }
+    println!(
+        "memory: {} MB free, kernel heap {} bytes used",
+        arch::memory::free_bytes() >> 20,
+        arch::memory::heap_used_bytes()
     );
 
     #[cfg(feature = "qemu-test")]

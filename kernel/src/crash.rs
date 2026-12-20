@@ -14,7 +14,7 @@ static CRASHED: AtomicBool = AtomicBool::new(false);
 fn report(body: impl FnOnce()) -> ! {
     // Report once only: a crash inside the report itself just stops.
     // WHY: separate load and store, not `swap`. Swap needs exclusive access
-    // instructions, which are not reliable while the MMU is off.
+    // instructions, which are not reliable if the memory setup is what broke.
     if !CRASHED.load(Ordering::Relaxed) {
         CRASHED.store(true, Ordering::Relaxed);
         body();

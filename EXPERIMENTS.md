@@ -226,3 +226,21 @@ other 122 unchanged).
 Each of these was also broken on purpose and caught: emergency stack,
 firmware calls, EL2 vectors, fault reports, timer re-arming, timer speed,
 echo filtering, full-buffer check, wiping of read input, release reports.
+
+## B3 — memory
+
+**Tests: 157 passing** (85 core, 15 kernel logic on the Mac, 19 that boot the
+kernel, 14 host, 12 simulator-driven, 12 real processes).
+
+The scheduler core now runs inside the kernel: three simulated processes
+under CFS finish at 60 ms. A full table of 256 processes with the longest
+names uses 109,664 bytes of the 1 MB heap.
+
+Broken on purpose, all caught: heap not wiped on free, frame not wiped on
+free, first use not wiped, code writable, data runnable, processor rule
+(WXN) off, no stack guard page, heap not zeroed at boot, DMA controller
+mapped, low half left on, no name limit. With data marked runnable and the
+kernel's own check off, the processor rule alone still stopped it.
+
+`.bss` zeroing, not testable in B1, is now covered by planting junk in memory
+before boot.
