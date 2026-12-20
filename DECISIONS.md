@@ -212,3 +212,53 @@ core never touches `std`. **Rejected:** one crate with feature flags.
 Public Rust-on-Pi tutorials are used only as a reference for hardware
 details (boot, UART, registers). **Rejected:** forking a teaching kernel
 (Rust tutorial kernels, or xv6 in C).
+
+## D31. MiniOS is a security-focused OS (Raza)
+Security is the core purpose of the OS and is designed in from the start.
+All code is written with known attacks in mind, and those attacks and their
+defenses are written down in `SECURITY.md`. **Why:** Raza wants an OS that
+does better against the attacks going around today. **Rejected:** building
+a general teaching OS and adding security afterwards.
+The specific design is in D32-D38.
+
+## D32. Permissions are capabilities (Raza, was S1)
+A program can use only what it was explicitly handed. **Why:** "you get
+what you are given only". **Rejected:** users and permissions as in Linux,
+where a program can do anything its user can.
+
+## D33. Small kernel, risky parts outside it (Raza, was S2)
+Between a monolithic kernel and a microkernel: risky parts, such as the
+file system, run as unprivileged programs. **Rejected:** monolithic (any
+driver bug exposes everything), full microkernel (much more work).
+**Limit:** a driver that controls DMA can reach all memory unless the
+machine has an IOMMU. The Pi 3/4 have none we can rely on, so there the
+kernel must keep control of DMA itself (see D38).
+
+## D34. Programs are started with `spawn` (Raza, was S3)
+The parent lists exactly what the child receives. **Rejected:**
+`fork`/`exec`, where the child inherits everything.
+
+## D35. Signed programs first, signed boot later (Raza, was S4)
+**Rejected:** no signing; doing both at once.
+
+## D36. Malicious programs and files come first (Raza, was S5)
+Attackers holding the machine are handled later. **Rejected:** covering
+physical attackers from the start.
+
+## D37. The Pi is the development board, a normal machine is the goal (Raza)
+MiniOS should end up running on an ordinary computer. CPU-specific and
+board-specific code therefore stays separate from the rest of the kernel.
+The machine is decided in D39.
+
+## D38. Make the GPU and DMA path as hard to reach as possible (Raza)
+On the Pi the GPU can reach all memory, so every route to it is closed to
+programs. Measures are under "The GPU and DMA path" in `SECURITY.md`.
+
+## D39. The normal machine is an x86-64 PC (Raza, was S6)
+The most common kind, and QEMU can emulate one, IOMMU included.
+**Rejected:** an ARM computer (reuses more Pi code, but ARM machines vary
+more).
+
+## D40. Milestones B0-B9 confirmed, target 2027-01-09 (Raza)
+The list in `PLAN.md` is approved. There is no hard deadline; the aim is to
+finish within three weeks of 2026-12-19.

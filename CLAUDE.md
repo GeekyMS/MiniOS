@@ -3,10 +3,12 @@
 This project runs on the **architect track**: Raza makes the architectural
 decisions, the agent writes all the code. Raza does not code.
 
-The current plan lives at
-`/Users/raza/.claude/plans/ok-so-ive-separated-vectorized-flamingo.md` —
-read it before starting a new milestone. (The older
-`do-we-have-to-wise-cake.md` plan no longer exists.)
+MiniOS is a **security-focused OS**: security is its core purpose, not a
+feature added later (D31).
+
+Read these before starting a new milestone:
+- `PLAN.md`: the milestones and their status.
+- `SECURITY.md`: the attacks we defend against, the defenses, known gaps.
 
 ## The loop, per milestone
 
@@ -31,6 +33,9 @@ non-obvious.
 - Decisions Raza hasn't made stay blank. Don't fill them in on his behalf,
   except where he explicitly delegates ("choose whoever is best"), and then
   say what was picked and why.
+- Write all code with the attacks in `SECURITY.md` in mind, and keep that
+  file up to date in the same commit. Never call a defense working until a
+  test has attacked it, and record gaps openly.
 - Keep the core portable to a kernel later: no clock reads, threads, I/O or
   `std::process` inside the scheduler core (`process`, `process_table`,
   `ready_queue`, `indexed_heap`, `scheduler`, `cfs`, `stats`, `executor`,
