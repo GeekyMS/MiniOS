@@ -1,4 +1,5 @@
-use std::fmt;
+use alloc::string::String;
+use core::fmt;
 
 use crate::executor::ExecHandle;
 
@@ -51,7 +52,7 @@ impl fmt::Display for TransitionError {
     }
 }
 
-impl std::error::Error for TransitionError {}
+impl core::error::Error for TransitionError {}
 
 #[derive(Debug)]
 pub enum Backend {
@@ -145,6 +146,7 @@ impl ProcessRecord {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use alloc::vec::Vec;
 
     fn record() -> ProcessRecord {
         ProcessRecord::new(

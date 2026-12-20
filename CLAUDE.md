@@ -36,12 +36,13 @@ non-obvious.
 - Write all code with the attacks in `SECURITY.md` in mind, and keep that
   file up to date in the same commit. Never call a defense working until a
   test has attacked it, and record gaps openly.
-- Keep the core portable to a kernel later: no clock reads, threads, I/O or
-  `std::process` inside the scheduler core (`process`, `process_table`,
-  `ready_queue`, `indexed_heap`, `scheduler`, `cfs`, `stats`, `executor`,
-  `manager`). Driver-side code may use them: `sim`, `realtime`,
-  `os_executor`, `main.rs`, `src/bin/`. The driver supplies time and events
-  as arguments.
+- The scheduler core is `minios-core`: no clock reads, threads, I/O, `std`,
+  `unsafe`, floating point or third-party code, and no `unwrap`, `expect` or
+  `panic!` outside tests (D29, D41, D43, D44). Driver-side code lives in
+  `minios-host` and may use `std`. The driver supplies time and events as
+  arguments.
+- The core and kernel must always build for the Pi:
+  `cargo build -p minios-core -p kernel --target aarch64-unknown-none-softfloat`
 - Never run anything that spawns real workers without a way to clean up:
   check `pgrep -fl 'target/(debug|release)/worker'` afterwards.
 

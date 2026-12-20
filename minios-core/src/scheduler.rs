@@ -1,3 +1,6 @@
+use alloc::string::String;
+use alloc::vec::Vec;
+
 use crate::process::{ProcId, ProcessRecord};
 use crate::ready_queue::{QueueError, ReadyQueue};
 
@@ -35,6 +38,15 @@ pub trait Scheduler {
     fn check_invariants(&self) -> Result<(), String> {
         Ok(())
     }
+}
+
+/// A scheduler was given settings that make no sense.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConfigError {
+    /// A Round Robin time slice must be at least 1 ms.
+    ZeroSlice,
+    /// CFS needs `0 < min_granularity_ms <= target_latency_ms`.
+    BadCfsWindow,
 }
 
 /// First come, first served: runs each process to completion in arrival
@@ -95,13 +107,15 @@ pub struct RoundRobinScheduler {
 }
 
 impl RoundRobinScheduler {
-    pub fn new(slice_ms: u64) -> Self {
-        assert!(slice_ms > 0, "time slice must be at least 1 ms");
-        Self {
+    pub fn new(slice_ms: u64) -> Result<Self, ConfigError> {
+        if slice_ms == 0 {
+            return Err(ConfigError::ZeroSlice);
+        }
+        Ok(Self {
             queue: ReadyQueue::new(),
             slice_ms,
             ran_in_slice: 0,
-        }
+        })
     }
 
     pub fn slice_ms(&self) -> u64 {
@@ -131,7 +145,7 @@ impl Scheduler for RoundRobinScheduler {
     // process, so the slice restarts instead. That avoids pointless
     // context switches without changing who runs when.
     fn on_tick(&mut self, _running: &ProcessRecord, ran_ms: u64) -> bool {
-        self.ran_in_slice += ran_ms;
+        self.ran_in_slice = self.ran_in_slice.saturating_add(ran_ms);
         if self.ran_in_slice < self.slice_ms {
             return false;
         }
@@ -150,87 +164,12 @@ impl Scheduler for RoundRobinScheduler {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::manager::{Manager, TickOutcome};
-    use crate::sim::Sim;
-
-    fn rr_sim(slice_ms: u64) -> Sim {
-        Sim::new(
-            Manager::with_scheduler(Box::new(RoundRobinScheduler::new(slice_ms))),
-            1,
-        )
-    }
 
     #[test]
-    fn round_robin_alternates_by_slice_and_matches_hand_computed_times() {
-        // A=5, B=3, slice 2: A 0-2, B 2-4, A 4-6, B 6-7 (done), A 7-8 (done).
-        let mut sim = rr_sim(2);
-        let a = sim.spawn("A", 0, 5).unwrap();
-        let b = sim.spawn("B", 0, 3).unwrap();
-        let log = sim.run_until_idle(1_000).unwrap();
-
-        let exits: Vec<ProcId> = log
-            .iter()
-            .filter_map(|o| match o {
-                TickOutcome::Exited(id) => Some(*id),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(exits, vec![b, a]);
-
-        let sa = sim.manager().stats(a).unwrap();
-        let sb = sim.manager().stats(b).unwrap();
-        assert_eq!(sa.turnaround_ms(), Some(8));
-        assert_eq!(sa.wait_ms(), Some(3));
-        assert_eq!(sa.response_ms(), Some(0));
-        assert_eq!(sb.turnaround_ms(), Some(7));
-        assert_eq!(sb.wait_ms(), Some(4));
-        assert_eq!(sb.response_ms(), Some(2));
-    }
-
-    #[test]
-    fn round_robin_preempts_after_exactly_one_slice() {
-        let mut sim = rr_sim(3);
-        sim.spawn("A", 0, 10).unwrap();
-        sim.spawn("B", 0, 10).unwrap();
-        let outcomes: Vec<TickOutcome> = (0..4).map(|_| sim.step().unwrap()).collect();
-        assert!(matches!(outcomes[0], TickOutcome::Ran(_)));
-        assert!(matches!(outcomes[1], TickOutcome::Ran(_)));
-        assert!(matches!(outcomes[2], TickOutcome::Preempted(_)));
-        assert!(matches!(outcomes[3], TickOutcome::Ran(_)));
-    }
-
-    #[test]
-    fn a_lone_process_is_never_preempted() {
-        let mut sim = rr_sim(2);
-        sim.spawn("A", 0, 9).unwrap();
-        let log = sim.run_until_idle(1_000).unwrap();
-        assert!(log.iter().all(|o| !matches!(o, TickOutcome::Preempted(_))));
-        assert_eq!(sim.now_ms(), 9);
-    }
-
-    #[test]
-    fn round_robin_keeps_invariants_with_suspend_and_resume() {
-        let mut sim = rr_sim(2);
-        let a = sim.spawn("A", 0, 8).unwrap();
-        sim.spawn("B", 0, 8).unwrap();
-        sim.spawn("C", 0, 8).unwrap();
-        for step in 0..40 {
-            if step == 3 {
-                sim.manager_mut().suspend(a).unwrap();
-            }
-            if step == 12 {
-                let now = sim.now_ms();
-                sim.manager_mut().resume(a, now).unwrap();
-            }
-            sim.step().unwrap();
-            assert!(sim.manager().check_invariants().is_ok());
-        }
-        assert!(sim.manager().is_idle());
-    }
-
-    #[test]
-    #[should_panic(expected = "time slice")]
     fn a_zero_slice_is_rejected() {
-        let _ = RoundRobinScheduler::new(0);
+        assert_eq!(
+            RoundRobinScheduler::new(0).err(),
+            Some(ConfigError::ZeroSlice)
+        );
     }
 }

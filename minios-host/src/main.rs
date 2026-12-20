@@ -1,12 +1,12 @@
 // MiniOS binary entry point. Grows into the local demo runner and REPL
 // across the milestones; for now it just dispatches `demo <name>`.
-use minios::cfs::CfsScheduler;
-use minios::manager::{Manager, TickOutcome};
-use minios::os_executor::OsExecutor;
-use minios::process::{Backend, ExitInfo};
-use minios::realtime::{RealtimeDriver, RunEnd};
-use minios::scheduler::{FifoScheduler, RoundRobinScheduler, Scheduler};
-use minios::sim::Sim;
+use minios_core::cfs::CfsScheduler;
+use minios_core::manager::{Manager, TickOutcome};
+use minios_core::process::{Backend, ExitInfo};
+use minios_core::scheduler::{FifoScheduler, RoundRobinScheduler, Scheduler};
+use minios_host::os_executor::OsExecutor;
+use minios_host::realtime::{RealtimeDriver, RunEnd};
+use minios_host::sim::Sim;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -138,7 +138,7 @@ fn demo_compare() {
     let jobs = [("A", 30), ("B", 10), ("C", 20), ("D", 5)];
     let policies: Vec<Box<dyn Scheduler>> = vec![
         Box::new(FifoScheduler::new()),
-        Box::new(RoundRobinScheduler::new(10)),
+        Box::new(RoundRobinScheduler::new(10).unwrap()),
         Box::new(CfsScheduler::default()),
     ];
 
@@ -204,7 +204,7 @@ fn demo_weights() {
 fn demo_real(policy: &str) {
     let sched: Box<dyn Scheduler> = match policy {
         "fifo" => Box::new(FifoScheduler::new()),
-        "rr" => Box::new(RoundRobinScheduler::new(50)),
+        "rr" => Box::new(RoundRobinScheduler::new(50).unwrap()),
         "cfs" => Box::new(CfsScheduler::default()),
         other => {
             eprintln!("unknown policy {other:?}; use fifo, rr or cfs");

@@ -1,0 +1,7 @@
+[package]
+name = "minios-core"
+version.workspace = true
+edition.workspace = true
+
+# No dependencies, by decision (D43).
+[dependencies]

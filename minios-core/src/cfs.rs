@@ -1,9 +1,12 @@
-use std::collections::BTreeMap;
+use alloc::collections::BTreeMap;
+use alloc::format;
+use alloc::string::{String, ToString};
+use alloc::vec::Vec;
 
 use crate::indexed_heap::IndexedHeap;
 use crate::process::{ProcId, ProcessRecord, VRUNTIME_PER_MS};
 use crate::ready_queue::QueueError;
-use crate::scheduler::Scheduler;
+use crate::scheduler::{ConfigError, Scheduler};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CfsConfig {
@@ -48,11 +51,14 @@ pub struct CfsScheduler {
 }
 
 impl CfsScheduler {
-    pub fn new(cfg: CfsConfig) -> Self {
-        assert!(
-            cfg.min_granularity_ms > 0 && cfg.target_latency_ms >= cfg.min_granularity_ms,
-            "need 0 < min_granularity <= target_latency"
-        );
+    pub fn new(cfg: CfsConfig) -> Result<Self, ConfigError> {
+        if cfg.min_granularity_ms == 0 || cfg.target_latency_ms < cfg.min_granularity_ms {
+            return Err(ConfigError::BadCfsWindow);
+        }
+        Ok(Self::from_valid(cfg))
+    }
+
+    fn from_valid(cfg: CfsConfig) -> Self {
         Self {
             cfg,
             heap: IndexedHeap::new(),
@@ -96,7 +102,7 @@ impl CfsScheduler {
 
 impl Default for CfsScheduler {
     fn default() -> Self {
-        Self::new(CfsConfig::default())
+        Self::from_valid(CfsConfig::default())
     }
 }
 
@@ -153,7 +159,7 @@ impl Scheduler for CfsScheduler {
         let Some(cur) = self.current.as_mut() else {
             return false;
         };
-        cur.ran_ms += ran_ms;
+        cur.ran_ms = cur.ran_ms.saturating_add(ran_ms);
         let (ran, weight) = (cur.ran_ms, cur.weight);
 
         let Some((_, leftmost)) = self.heap.peek_min() else {
@@ -199,10 +205,9 @@ impl Scheduler for CfsScheduler {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::manager::{Manager, TickOutcome};
     use crate::process::{Backend, NICE_0_WEIGHT, nice_to_weight};
-    use crate::scheduler::RoundRobinScheduler;
-    use crate::sim::Sim;
+    use alloc::format;
+    use alloc::vec;
 
     fn record(n: u32, nice: i8, vruntime: u64) -> ProcessRecord {
         let mut r = ProcessRecord::new(
@@ -217,14 +222,6 @@ mod tests {
         );
         r.vruntime = vruntime;
         r
-    }
-
-    fn cfs_sim(cfg: CfsConfig) -> Sim {
-        Sim::new(Manager::with_scheduler(Box::new(CfsScheduler::new(cfg))), 1)
-    }
-
-    fn cpu(sim: &Sim, id: ProcId) -> u64 {
-        sim.manager().stats(id).unwrap().cpu_ms
     }
 
     #[test]
@@ -273,7 +270,8 @@ mod tests {
         let mut s = CfsScheduler::new(CfsConfig {
             target_latency_ms: 20,
             min_granularity_ms: 2,
-        });
+        })
+        .unwrap();
         // Two equal processes (one queued, one running): half the period each.
         s.enqueue(&mut record(1, 0, 0), 0).unwrap();
         assert_eq!(s.ideal_slice_ms(NICE_0_WEIGHT), 10);
@@ -307,174 +305,16 @@ mod tests {
     }
 
     #[test]
-    fn cpu_share_follows_weights_between_two_hogs() {
-        let mut sim = cfs_sim(CfsConfig::default());
-        let heavy = sim.spawn("heavy", -5, 1_000_000).unwrap();
-        let light = sim.spawn("light", 5, 1_000_000).unwrap();
-        for _ in 0..3_000 {
-            sim.step().unwrap();
+    fn a_nonsense_config_is_rejected() {
+        for (target_latency_ms, min_granularity_ms) in [(20, 0), (1, 2), (0, 0)] {
+            let cfg = CfsConfig {
+                target_latency_ms,
+                min_granularity_ms,
+            };
+            assert_eq!(
+                CfsScheduler::new(cfg).err(),
+                Some(ConfigError::BadCfsWindow)
+            );
         }
-        let (h, l) = (cpu(&sim, heavy), cpu(&sim, light));
-        assert_eq!(h + l, 3_000);
-        // Weights are 3121 : 335, about 9.3 : 1. Slices are whole ms and
-        // the scheduler works in discrete turns, so allow some slack.
-        let ratio = h as f64 / l as f64;
-        assert!((7.0..12.0).contains(&ratio), "ratio was {ratio}");
-        assert!(sim.manager().check_invariants().is_ok());
-    }
-
-    #[test]
-    fn equal_nice_processes_split_the_cpu_evenly() {
-        let mut sim = cfs_sim(CfsConfig::default());
-        let ids: Vec<ProcId> = (0..4)
-            .map(|n| sim.spawn(format!("p{n}"), 0, 1_000_000).unwrap())
-            .collect();
-        for _ in 0..4_000 {
-            sim.step().unwrap();
-        }
-        for id in ids {
-            let c = cpu(&sim, id);
-            assert!((950..=1_050).contains(&c), "cpu was {c}");
-        }
-    }
-
-    #[test]
-    fn cfs_with_equal_nice_matches_round_robin_when_slices_match() {
-        // Two processes, target latency 20 ms: CFS slice = 20 / 2 = 10 ms,
-        // equal to the Round Robin slice. (With three processes that
-        // finish at different times the two would differ on purpose: CFS
-        // re-divides the period among whoever is still runnable, while
-        // Round Robin's slice is fixed.)
-        let run = |mut sim: Sim| {
-            sim.spawn("A", 0, 25).unwrap();
-            sim.spawn("B", 0, 25).unwrap();
-            sim.run_until_idle(10_000).unwrap();
-            sim.metrics()
-        };
-        let cfs = run(cfs_sim(CfsConfig {
-            target_latency_ms: 20,
-            min_granularity_ms: 2,
-        }));
-        let rr = run(Sim::new(
-            Manager::with_scheduler(Box::new(RoundRobinScheduler::new(10))),
-            1,
-        ));
-        let key = |m: &crate::stats::Metrics| -> Vec<(u64, u64, u64)> {
-            m.procs
-                .iter()
-                .map(|p| (p.wait_ms, p.turnaround_ms, p.response_ms))
-                .collect()
-        };
-        assert_eq!(key(&cfs), key(&rr));
-    }
-
-    #[test]
-    fn cfs_re_divides_the_period_when_a_process_exits() {
-        // Three processes get 30 / 3 = 10 ms slices; once C exits, A and B
-        // get 30 / 2 = 15 ms. A (25 ms) therefore finishes at t=42.
-        let mut sim = cfs_sim(CfsConfig {
-            target_latency_ms: 30,
-            min_granularity_ms: 2,
-        });
-        let a = sim.spawn("A", 0, 25).unwrap();
-        sim.spawn("B", 0, 25).unwrap();
-        sim.spawn("C", 0, 7).unwrap();
-        sim.run_until_idle(10_000).unwrap();
-        assert_eq!(sim.manager().stats(a).unwrap().finished_ms, Some(42));
-    }
-
-    #[test]
-    fn a_process_arriving_late_does_not_monopolize_the_cpu() {
-        // Without the min_vruntime clamp, B (vruntime 0) would look 100 ms
-        // behind A and run alone until it caught up.
-        let mut sim = cfs_sim(CfsConfig::default());
-        let a = sim.spawn("A", 0, 1_000_000).unwrap();
-        for _ in 0..100 {
-            sim.step().unwrap();
-        }
-        let a_before = cpu(&sim, a);
-        let b = sim.spawn("B", 0, 1_000_000).unwrap();
-        for _ in 0..40 {
-            sim.step().unwrap();
-        }
-        let a_gained = cpu(&sim, a) - a_before;
-        let b_gained = cpu(&sim, b);
-        assert!(a_gained >= 15, "A only got {a_gained} ms after B arrived");
-        assert!(b_gained >= 15, "B only got {b_gained} ms");
-    }
-
-    #[test]
-    fn a_resumed_process_does_not_monopolize_the_cpu() {
-        let mut sim = cfs_sim(CfsConfig::default());
-        let a = sim.spawn("A", 0, 1_000_000).unwrap();
-        let b = sim.spawn("B", 0, 1_000_000).unwrap();
-        for _ in 0..4 {
-            sim.step().unwrap();
-        }
-        sim.manager_mut().suspend(b).unwrap();
-        for _ in 0..200 {
-            sim.step().unwrap();
-        }
-        let now = sim.now_ms();
-        sim.manager_mut().resume(b, now).unwrap();
-        let a_before = cpu(&sim, a);
-        for _ in 0..40 {
-            sim.step().unwrap();
-        }
-        assert!(cpu(&sim, a) - a_before >= 15);
-        assert!(sim.manager().check_invariants().is_ok());
-    }
-
-    #[test]
-    fn invariants_hold_through_mixed_nice_suspend_resume_and_exit() {
-        let mut sim = cfs_sim(CfsConfig::default());
-        let p: Vec<ProcId> = [(-5, 40), (0, 25), (3, 30), (5, 15)]
-            .iter()
-            .enumerate()
-            .map(|(i, &(nice, burst))| sim.spawn(format!("p{i}"), nice, burst).unwrap())
-            .collect();
-        let mut last_vruntime = vec![0u64; p.len()];
-        for step in 0..400 {
-            if step == 10 {
-                sim.manager_mut().suspend(p[1]).unwrap();
-            }
-            if step == 60 {
-                let now = sim.now_ms();
-                sim.manager_mut().resume(p[1], now).unwrap();
-            }
-            if sim.manager().is_idle() {
-                break;
-            }
-            sim.step().unwrap();
-            assert!(sim.manager().check_invariants().is_ok(), "step {step}");
-            for (i, id) in p.iter().enumerate() {
-                let v = sim.manager().record(*id).unwrap().vruntime;
-                assert!(v >= last_vruntime[i], "vruntime of p{i} went backwards");
-                last_vruntime[i] = v;
-            }
-        }
-        assert!(sim.manager().is_idle());
-    }
-
-    #[test]
-    fn short_interactive_style_job_still_finishes_while_a_hog_runs() {
-        let mut sim = cfs_sim(CfsConfig::default());
-        sim.spawn("hog", 0, 1_000_000).unwrap();
-        for _ in 0..50 {
-            sim.step().unwrap();
-        }
-        let short = sim.spawn("short", 0, 4).unwrap();
-        let mut done_at = None;
-        for _ in 0..100 {
-            if let TickOutcome::Exited(id) = sim.step().unwrap() {
-                if id == short {
-                    done_at = Some(sim.now_ms());
-                    break;
-                }
-            }
-        }
-        // It must finish within a couple of periods, not wait for the hog.
-        let done_at = done_at.expect("short job never finished");
-        assert!(done_at <= 50 + 2 * 20 + 4, "finished at {done_at}");
     }
 }

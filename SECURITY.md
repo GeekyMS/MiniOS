@@ -5,9 +5,9 @@ from the start (D31). This file records what we defend against, how, and
 where each defense gets built. Read it before every milestone and update it
 in the same commit as the code.
 
-**Status: design only. No kernel code exists yet, so no defense below is
-implemented.** Nothing here counts as a defense until a test attacks it and
-the attack fails.
+**Status: B0 done. Only the scheduler core exists for the kernel so far, so
+most defenses are still planned.** Nothing here counts as a defense until a
+test attacks it and the attack fails.
 
 Hardware facts below were written from general knowledge of the boards.
 Check each one against the ARM and Raspberry Pi documentation in the
@@ -34,14 +34,14 @@ Status: Planned, Partial, Tested, or Gap (known, not defended).
 ### Memory attacks
 | # | Attack | Planned defense | Where | Status |
 |---|---|---|---|---|
-| A1 | Buffer overflow, use-after-free, double free in the kernel | Safe Rust; `unsafe` only in small reviewed modules | All | Planned |
+| A1 | Buffer overflow, use-after-free, double free in the kernel | Safe Rust; `unsafe` only in small reviewed modules | All | Partial: `unsafe` is forbidden in the core by the compiler |
 | A2 | Injecting code and running it | No memory is both writable and executable (W^X) | B3, B5 | Planned |
 | A3 | Tricking the kernel into running user memory | User pages never executable by the kernel (PXN) | B3, B5 | Planned |
 | A4 | Stack overflow into nearby memory | Unmapped guard page under every stack | B3, B4 | Planned |
 | A5 | Return/jump-oriented programming (reusing existing code) | Reduced by A1 and address randomization. The Pi 3/4 CPUs have no pointer authentication or branch target checks | B5+ | Planned, partial at best |
 | A6 | Guessing addresses | Random program layout (ASLR), seeded by the hardware random number generator | B5+ | Planned |
 | A7 | Reading leftover data from freed memory | Pages zeroed before they are given to a program | B3 | Planned |
-| A8 | Integer overflow in sizes and addresses | Checked arithmetic on anything untrusted; overflow checks on in release builds | All | Planned |
+| A8 | Integer overflow in sizes and addresses | Checked arithmetic on anything untrusted; overflow checks on in release builds | All | Partial: time sums in the core saturate (tested); overflow checks on in release |
 
 ### Attacks from programs on the kernel
 | # | Attack | Planned defense | Where | Status |
@@ -49,7 +49,7 @@ Status: Planned, Partial, Tested, or Gap (known, not defended).
 | B-1 | Bad pointer passed to a syscall | One checked copy-in/copy-out path, using the CPU's unprivileged load/store instructions. These CPUs lack PAN, which would block accidental access in hardware | B5 | Planned |
 | B-2 | Changing an argument after it was checked (TOCTOU) | Copy into the kernel once, then check and use only the copy | B5 | Planned |
 | B-3 | Malformed syscall arguments | Parsed into typed values at the boundary; fuzzed | B5 | Planned |
-| B-4 | Crashing the kernel through a panic | No panic reachable from user input: return errors, kill only the offender | B4, B5 | Planned |
+| B-4 | Crashing the kernel through a panic | No panic reachable from user input: return errors, kill only the offender | B4, B5 | Partial: no explicit crash points left in the core; running out of memory still crashes |
 | B-5 | Kernel data leaking out (addresses, registers, padding) | Registers cleared on return to user mode; no kernel addresses shown to programs | B2, B5 | Planned |
 | B-6 | Races in the kernel | Clear lock ownership, invariant checks; matters more with multicore | B4 | Planned |
 
@@ -60,7 +60,7 @@ Status: Planned, Partial, Tested, or Gap (known, not defended).
 | C2 | Gaining privileges | Capabilities (D32): no access that was not handed over | B5 | Planned |
 | C3 | Confused deputy (tricking a privileged program into misusing its access) | Capabilities (D32): the request carries its own access | B5, B7 | Planned |
 | C4 | Child processes inheriting too much | `spawn` lists exactly what the child gets (D34) | B5 | Planned |
-| C5 | Using up CPU, memory or process slots | Preemption, plus per-process limits | B4, B5 | Planned |
+| C5 | Using up CPU, memory or process slots | Preemption, plus per-process limits | B4, B5 | Partial: process count capped, tested with a fork bomb on the Mac. Gaps: name length and memory per process are not limited |
 
 ### Files, programs and supply chain
 | # | Attack | Planned defense | Where | Status |
@@ -69,7 +69,7 @@ Status: Planned, Partial, Tested, or Gap (known, not defended).
 | D-2 | Malicious file system image | Same treatment for the FAT32 parser | B6 | Planned |
 | D-3 | Path tricks such as `../` | Paths resolved in one place, relative to what was granted | B6 | Planned |
 | D-4 | Tampered or unknown programs | Signed programs (D35) | B7 | Planned |
-| D-5 | Malicious dependency | Dependencies kept minimal, versions locked, each one justified in `DECISIONS.md` | All | Planned |
+| D-5 | Malicious dependency | Dependencies kept minimal, versions locked, each one justified in `DECISIONS.md` | All | Partial: core and kernel have no third-party code (D43) |
 
 ### Hardware and physical access
 | # | Attack | Planned defense | Where | Status |

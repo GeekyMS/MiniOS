@@ -1,4 +1,5 @@
-use std::collections::BTreeMap;
+use alloc::collections::BTreeMap;
+use alloc::string::String;
 
 use crate::process::{Backend, ProcId, ProcessRecord, nice_to_weight};
 
@@ -6,7 +7,12 @@ use crate::process::{Backend, ProcId, ProcessRecord, nice_to_weight};
 pub enum TableError {
     IdOverflow,
     InvalidNice,
+    /// The table is at its limit. Exited processes count until removed.
+    TooManyProcesses,
 }
+
+/// How many processes can exist at once unless the caller picks a limit.
+pub const DEFAULT_MAX_PROCESSES: usize = 256;
 
 /// Owns every `ProcessRecord` in the system, including each record's
 /// backend handle. `ReadyQueue` only ever refers to a record by `ProcId`,
@@ -14,6 +20,7 @@ pub enum TableError {
 pub struct ProcessTable {
     records: BTreeMap<ProcId, ProcessRecord>,
     next_id: u32,
+    max: usize,
 }
 
 impl ProcessTable {
@@ -21,7 +28,28 @@ impl ProcessTable {
         Self {
             records: BTreeMap::new(),
             next_id: 1,
+            max: DEFAULT_MAX_PROCESSES,
         }
+    }
+
+    /// Change the limit. Processes already over a lower limit stay.
+    pub fn set_max(&mut self, max: usize) {
+        self.max = max;
+    }
+
+    /// Whether a process with this nice could be inserted now; returns its
+    /// weight. Lets callers check before doing anything costly.
+    // WHY: without a limit, one program could create processes until the
+    // kernel runs out of memory (attack C5 in SECURITY.md).
+    pub fn check_insert(&self, nice: i8) -> Result<u32, TableError> {
+        let weight = nice_to_weight(nice).ok_or(TableError::InvalidNice)?;
+        if self.records.len() >= self.max {
+            return Err(TableError::TooManyProcesses);
+        }
+        if self.next_id == u32::MAX {
+            return Err(TableError::IdOverflow);
+        }
+        Ok(weight)
     }
 
     pub fn insert(
@@ -32,7 +60,7 @@ impl ProcessTable {
     ) -> Result<ProcId, TableError> {
         // Validate before consuming an id, so a rejected insert doesn't
         // burn one.
-        let weight = nice_to_weight(nice).ok_or(TableError::InvalidNice)?;
+        let weight = self.check_insert(nice)?;
         let id = ProcId::new(self.next_id);
         self.next_id = self.next_id.checked_add(1).ok_or(TableError::IdOverflow)?;
         let record = ProcessRecord::new(id, name.into(), nice, weight, backend);
@@ -67,6 +95,8 @@ impl Default for ProcessTable {
 mod tests {
     use super::*;
     use crate::process::ProcState;
+    use alloc::vec;
+    use alloc::vec::Vec;
 
     fn backend() -> Backend {
         Backend::Simulated {

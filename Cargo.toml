@@ -1,9 +1,14 @@
-[package]
-name = "minios"
+[workspace]
+resolver = "3"
+members = ["minios-core", "minios-host", "kernel"]
+# The kernel is left out so plain `cargo run` / `cargo test` work on the Mac.
+default-members = ["minios-core", "minios-host"]
+
+[workspace.package]
 version = "0.1.0"
 edition = "2024"
-default-run = "minios"
 
-[dependencies]
-ctrlc = { version = "3.5.2", features = ["termination"] }
-nix = { version = "0.32.0", features = ["signal", "process", "time"] }
+# WHY: integer overflow must never wrap silently in a release build
+# (attack A8 in SECURITY.md).
+[profile.release]
+overflow-checks = true

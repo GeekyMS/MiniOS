@@ -1,4 +1,7 @@
-use std::collections::BTreeMap;
+use alloc::collections::BTreeMap;
+use alloc::format;
+use alloc::string::String;
+use alloc::vec::Vec;
 
 use crate::process::ProcId;
 use crate::ready_queue::QueueError;
@@ -68,20 +71,13 @@ impl IndexedHeap {
     }
 
     pub fn pop_min(&mut self) -> Option<(ProcId, u64)> {
-        if self.entries.is_empty() {
-            return None;
-        }
-        let e = self.remove_at(0);
-        Some((e.id, e.key))
+        self.remove_at(0).map(|e| (e.id, e.key))
     }
 
     /// Remove `id` wherever it sits. Returns whether it was present.
     pub fn remove(&mut self, id: ProcId) -> bool {
         match self.pos.get(&id) {
-            Some(&idx) => {
-                self.remove_at(idx);
-                true
-            }
+            Some(&idx) => self.remove_at(idx).is_some(),
             None => false,
         }
     }
@@ -114,17 +110,20 @@ impl IndexedHeap {
         Ok(())
     }
 
-    fn remove_at(&mut self, idx: usize) -> Entry {
-        let last = self.entries.len() - 1;
+    fn remove_at(&mut self, idx: usize) -> Option<Entry> {
+        let last = self.entries.len().checked_sub(1)?;
+        if idx > last {
+            return None;
+        }
         self.swap(idx, last);
-        let removed = self.entries.pop().expect("non-empty");
+        let removed = self.entries.pop()?;
         self.pos.remove(&removed.id);
         // The entry swapped into `idx` came from the bottom of the heap, so
         // it may belong higher up or lower down; only one of these moves it.
         if idx < self.entries.len() && !self.sift_up(idx) {
             self.sift_down(idx);
         }
-        removed
+        Some(removed)
     }
 
     fn swap(&mut self, a: usize, b: usize) {
@@ -170,6 +169,7 @@ impl IndexedHeap {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use alloc::vec;
 
     fn id(n: u32) -> ProcId {
         ProcId::new(n)
@@ -197,7 +197,7 @@ mod tests {
         for n in 1..=8 {
             h.push(id(n), 5).unwrap();
         }
-        let popped: Vec<ProcId> = std::iter::from_fn(|| h.pop_min().map(|(i, _)| i)).collect();
+        let popped: Vec<ProcId> = core::iter::from_fn(|| h.pop_min().map(|(i, _)| i)).collect();
         assert_eq!(popped, (1..=8).map(id).collect::<Vec<_>>());
     }
 

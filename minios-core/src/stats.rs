@@ -1,3 +1,6 @@
+use alloc::string::String;
+use alloc::vec::Vec;
+
 use crate::process::ProcId;
 
 /// Per-process accounting, kept apart from `ProcessRecord` so the record
@@ -68,7 +71,7 @@ impl Metrics {
         if n == 0 {
             return Self::default();
         }
-        let avg = |f: fn(&ProcMetrics) -> u64| procs.iter().map(f).sum::<u64>() / n;
+        let avg = |f: fn(&ProcMetrics) -> u64| procs.iter().map(f).fold(0, u64::saturating_add) / n;
         Self {
             avg_wait_ms: avg(|p| p.wait_ms),
             avg_turnaround_ms: avg(|p| p.turnaround_ms),
@@ -81,6 +84,7 @@ impl Metrics {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use alloc::vec;
 
     #[test]
     fn derived_times_are_none_until_the_process_finishes() {

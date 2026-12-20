@@ -1,0 +1,14 @@
+[package]
+name = "minios-host"
+version.workspace = true
+edition.workspace = true
+default-run = "minios"
+
+[[bin]]
+name = "minios"
+path = "src/main.rs"
+
+[dependencies]
+minios-core = { path = "../minios-core" }
+ctrlc = { version = "3.5.2", features = ["termination"] }
+nix = { version = "0.32.0", features = ["signal", "process", "time"] }

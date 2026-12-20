@@ -1,8 +1,13 @@
+use alloc::boxed::Box;
+
 use crate::process::ProcId;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum QueueError {
     AlreadyQueued,
+    /// The queue's own links are inconsistent: a bug, reported instead of
+    /// crashing the kernel.
+    Corrupt,
 }
 
 struct Node {
@@ -70,7 +75,10 @@ impl ReadyQueue {
         }
         let mut link = &mut self.head;
         while link.as_ref().is_some_and(|node| node.key <= key) {
-            link = &mut link.as_mut().unwrap().next;
+            let Some(node) = link else {
+                return Err(QueueError::Corrupt);
+            };
+            link = &mut node.next;
         }
         let next = link.take();
         *link = Some(Box::new(Node { id, key, next }));
@@ -101,7 +109,10 @@ impl ReadyQueue {
     pub fn remove(&mut self, id: ProcId) -> bool {
         let mut link = &mut self.head;
         while link.as_ref().is_some_and(|node| node.id != id) {
-            link = &mut link.as_mut().unwrap().next;
+            let Some(node) = link else {
+                return false;
+            };
+            link = &mut node.next;
         }
         match link.take() {
             Some(node) => {
@@ -155,6 +166,8 @@ impl<'a> Iterator for Iter<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use alloc::vec;
+    use alloc::vec::Vec;
 
     fn id(n: u32) -> ProcId {
         ProcId::new(n)

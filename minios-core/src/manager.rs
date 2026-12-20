@@ -1,9 +1,13 @@
-use std::collections::{BTreeMap, HashSet};
+use alloc::boxed::Box;
+use alloc::collections::{BTreeMap, BTreeSet};
+use alloc::format;
+use alloc::string::{String, ToString};
+use alloc::vec::Vec;
 
 use crate::executor::{ExecError, ExecHandle, Executor, SIGKILL_NUM};
 use crate::process::{
     Backend, ExitInfo, NICE_0_WEIGHT, ProcId, ProcState, ProcessRecord, TransitionError,
-    VRUNTIME_PER_MS, nice_to_weight,
+    VRUNTIME_PER_MS,
 };
 use crate::process_table::{ProcessTable, TableError};
 use crate::ready_queue::QueueError;
@@ -123,6 +127,13 @@ impl Manager {
         m
     }
 
+    /// Limit how many processes can exist at once (exited ones count until
+    /// removed).
+    pub fn with_max_processes(mut self, max: usize) -> Self {
+        self.table.set_max(max);
+        self
+    }
+
     fn note_time(&mut self, now_ms: u64) {
         self.last_ms = self.last_ms.max(now_ms);
     }
@@ -158,10 +169,14 @@ impl Manager {
         // other order — see `remove` below for why that sequencing keeps
         // I1 ("every queued id exists in the table") from ever being
         // briefly false.
-        let record = self.table.get_mut(id).expect("just inserted");
-        self.sched
-            .enqueue(record, now_ms)
-            .expect("a freshly assigned id cannot already be queued");
+        let record = self.table.get_mut(id).ok_or(ManagerError::UnknownId)?;
+        if let Err(e) = self.sched.enqueue(record, now_ms) {
+            // Undo the insert: a Ready process that is not queued would
+            // never run (I8).
+            self.stats.remove(&id);
+            self.table.remove(id);
+            return Err(e.into());
+        }
         Ok(id)
     }
 
@@ -174,10 +189,8 @@ impl Manager {
         burst_ms: u64,
         now_ms: u64,
     ) -> Result<ProcId, ManagerError> {
-        // Validate before spawning, so a bad nice never starts a process.
-        if nice_to_weight(nice).is_none() {
-            return Err(TableError::InvalidNice.into());
-        }
+        // Check before spawning, so a rejected request never starts a process.
+        self.table.check_insert(nice)?;
         let handle = exec_of(&mut self.exec)?.spawn(burst_ms)?;
         let result = self.add(name, nice, Backend::External { handle }, now_ms);
         if result.is_err() {
@@ -271,12 +284,12 @@ impl Manager {
         };
         // vruntime advances inversely to weight: heavier (lower nice)
         // processes age more slowly and so get more CPU under CFS.
-        record.vruntime +=
-            ran * VRUNTIME_PER_MS * u64::from(NICE_0_WEIGHT) / u64::from(record.weight);
-        self.stats
-            .get_mut(&id)
-            .ok_or(ManagerError::UnknownId)?
-            .cpu_ms += ran;
+        // Saturating: a huge `dt_ms` must not crash the kernel.
+        let aged = ran.saturating_mul(VRUNTIME_PER_MS * u64::from(NICE_0_WEIGHT))
+            / u64::from(record.weight.max(1));
+        record.vruntime = record.vruntime.saturating_add(aged);
+        let stats = self.stats.get_mut(&id).ok_or(ManagerError::UnknownId)?;
+        stats.cpu_ms = stats.cpu_ms.saturating_add(ran);
 
         if finished {
             let at_ms = now_ms.saturating_sub(dt_ms - ran);
@@ -486,7 +499,7 @@ impl Manager {
 
         // I1 + I2: every queued id exists, is Ready, and appears once.
         let queued = self.sched.queued();
-        let mut seen = HashSet::new();
+        let mut seen = BTreeSet::new();
         for &id in &queued {
             if !seen.insert(id) {
                 return Err(format!("I2 violated: {id} queued twice"));
@@ -602,6 +615,7 @@ impl Default for Manager {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use alloc::vec;
 
     fn backend() -> Backend {
         Backend::Simulated {
@@ -995,7 +1009,7 @@ mod tests {
     fn scheduler_preemption_applies_to_real_processes() {
         let fake = FakeExecutor::new();
         let mut m = Manager::with_executor(
-            Box::new(RoundRobinScheduler::new(10)),
+            Box::new(RoundRobinScheduler::new(10).unwrap()),
             Box::new(fake.clone()),
         );
         let a = m.add_external("a", 0, 1_000, 0).unwrap();
@@ -1116,7 +1130,7 @@ mod tests {
     /// Accepts the first enqueue of each process, rejects every later one.
     struct RejectsRequeue {
         inner: FifoScheduler,
-        seen: HashSet<ProcId>,
+        seen: BTreeSet<ProcId>,
     }
 
     impl Scheduler for RejectsRequeue {
@@ -1147,7 +1161,7 @@ mod tests {
     fn a_preempted_process_that_cannot_be_requeued_is_recorded_as_lost() {
         let mut m = Manager::with_scheduler(Box::new(RejectsRequeue {
             inner: FifoScheduler::new(),
-            seen: HashSet::new(),
+            seen: BTreeSet::new(),
         }));
         let a = m.add("a", 0, backend(), 0).unwrap();
         m.dispatch_next(0);
@@ -1213,5 +1227,93 @@ mod tests {
         m.sched.dequeue(a); // bypass the manager: a is now Ready but unqueued
         let err = m.check_invariants().unwrap_err();
         assert!(err.contains("I8"), "got: {err}");
+    }
+
+    // --- limits and failure paths (D41, D42) ---
+
+    #[test]
+    fn the_process_limit_is_enforced_and_removing_one_frees_a_slot() {
+        let mut m = Manager::new().with_max_processes(2);
+        let a = m.add("a", 0, backend(), 0).unwrap();
+        m.add("b", 0, backend(), 0).unwrap();
+        let full = Err(ManagerError::Table(TableError::TooManyProcesses));
+        assert_eq!(m.add("c", 0, backend(), 0), full);
+
+        // Exited processes still take memory, so they still count.
+        m.kill(a, 1).unwrap();
+        assert_eq!(m.add("c", 0, backend(), 1), full);
+        assert!(m.check_invariants().is_ok());
+
+        m.remove(a);
+        assert!(m.add("c", 0, backend(), 2).is_ok());
+        assert!(m.check_invariants().is_ok());
+    }
+
+    #[test]
+    fn a_fork_bomb_stops_at_the_default_limit() {
+        let mut m = Manager::new();
+        let made = (0..10_000)
+            .filter(|_| m.add("bomb", 0, backend(), 0).is_ok())
+            .count();
+        assert_eq!(made, crate::process_table::DEFAULT_MAX_PROCESSES);
+        assert!(m.check_invariants().is_ok());
+    }
+
+    #[test]
+    fn at_the_limit_no_real_process_is_spawned() {
+        let (m, fake) = with_fake();
+        let mut m = m.with_max_processes(1);
+        m.add_external("a", 0, 100, 0).unwrap();
+        assert_eq!(
+            m.add_external("b", 0, 100, 0),
+            Err(ManagerError::Table(TableError::TooManyProcesses))
+        );
+        assert_eq!(fake.calls(), [ExecCall::Spawn(100)]);
+        assert_eq!(fake.live_count(), 1);
+    }
+
+    /// A broken scheduler that refuses every process.
+    struct Refuses;
+
+    impl Scheduler for Refuses {
+        fn name(&self) -> &'static str {
+            "refuses"
+        }
+        fn enqueue(&mut self, _: &mut ProcessRecord, _: u64) -> Result<(), QueueError> {
+            Err(QueueError::Corrupt)
+        }
+        fn dequeue(&mut self, _: ProcId) -> bool {
+            false
+        }
+        fn pick_next(&mut self) -> Option<ProcId> {
+            None
+        }
+        fn on_tick(&mut self, _: &ProcessRecord, _: u64) -> bool {
+            false
+        }
+        fn queued(&self) -> Vec<ProcId> {
+            Vec::new()
+        }
+    }
+
+    #[test]
+    fn a_failed_enqueue_is_an_error_and_leaves_nothing_behind() {
+        let mut m = Manager::with_scheduler(Box::new(Refuses));
+        assert_eq!(
+            m.add("a", 0, backend(), 0),
+            Err(ManagerError::Queue(QueueError::Corrupt))
+        );
+        assert!(m.snapshot().is_empty());
+        assert!(m.check_invariants().is_ok());
+    }
+
+    #[test]
+    fn a_huge_tick_does_not_crash() {
+        let (mut m, _fake) = with_fake();
+        let id = m.add_external("w", 0, 100, 0).unwrap();
+        m.dispatch_next(0);
+        m.tick(u64::MAX, u64::MAX).unwrap();
+        m.tick(u64::MAX, u64::MAX).unwrap();
+        assert_eq!(m.stats(id).unwrap().cpu_ms, u64::MAX);
     }
 }

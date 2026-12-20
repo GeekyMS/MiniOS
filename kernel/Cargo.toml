@@ -1,0 +1,14 @@
+[package]
+name = "kernel"
+version.workspace = true
+edition.workspace = true
+
+# Only our own core, by decision (D43).
+[dependencies]
+minios-core = { path = "../minios-core" }
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[lints.clippy]
+undocumented_unsafe_blocks = "deny"

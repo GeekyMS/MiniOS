@@ -3,6 +3,10 @@
 Diagrams for the code as of the real-processes milestone. Open this file
 with the Markdown preview in VS Code to see them rendered.
 
+Since B0 the code is three crates. The "Core" box below is `minios-core`,
+the "Driver layer" and the worker are `minios-host`, and `kernel` will be a
+second driver for the same core. `FakeExecutor` is compiled for tests only.
+
 ## 1. System organization
 
 The dashed line is the portability boundary (decision D1): everything

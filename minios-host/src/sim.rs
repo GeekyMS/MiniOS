@@ -1,6 +1,6 @@
-use crate::manager::{Manager, ManagerError, TickOutcome};
-use crate::process::{Backend, ProcId};
-use crate::stats::Metrics;
+use minios_core::manager::{Manager, ManagerError, TickOutcome};
+use minios_core::process::{Backend, ProcId};
+use minios_core::stats::Metrics;
 
 /// The outer parent process: it owns the clock and drives the `Manager`
 /// one tick at a time. The core never reads time itself; this is the only

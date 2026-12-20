@@ -3,13 +3,13 @@
 // them (no strays, no zombies).
 use std::sync::atomic::AtomicBool;
 
-use minios::cfs::CfsScheduler;
-use minios::executor::Executor;
-use minios::manager::{Manager, TickOutcome};
-use minios::os_executor::OsExecutor;
-use minios::process::{Backend, ProcId, ProcState};
-use minios::realtime::{RealtimeDriver, RunEnd};
-use minios::scheduler::{FifoScheduler, RoundRobinScheduler, Scheduler};
+use minios_core::cfs::CfsScheduler;
+use minios_core::executor::Executor;
+use minios_core::manager::{Manager, TickOutcome};
+use minios_core::process::{Backend, ProcId, ProcState};
+use minios_core::scheduler::{FifoScheduler, RoundRobinScheduler, Scheduler};
+use minios_host::os_executor::OsExecutor;
+use minios_host::realtime::{RealtimeDriver, RunEnd};
 use nix::errno::Errno;
 use nix::sys::signal::{Signal, kill};
 use nix::unistd::Pid;
@@ -147,7 +147,7 @@ fn fifo_runs_real_workers_to_completion_in_order() {
 
 #[test]
 fn round_robin_preempts_real_workers_and_they_still_finish() {
-    let (mut d, exec) = driver(Box::new(RoundRobinScheduler::new(25)));
+    let (mut d, exec) = driver(Box::new(RoundRobinScheduler::new(25).unwrap()));
     let a = d.spawn_worker("a", 0, 100).unwrap();
     let b = d.spawn_worker("b", 0, 100).unwrap();
     let pids = exec.pids();

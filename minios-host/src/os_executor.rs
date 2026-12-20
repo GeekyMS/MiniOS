@@ -15,7 +15,7 @@ use nix::sys::signal::{Signal, kill};
 use nix::sys::wait::{WaitPidFlag, WaitStatus, waitpid};
 use nix::unistd::Pid;
 
-use crate::executor::{ExecError, ExecExit, ExecHandle, Executor};
+use minios_core::executor::{ExecError, ExecExit, ExecHandle, Executor};
 
 fn os_err(e: impl Display) -> ExecError {
     ExecError::Os(e.to_string())

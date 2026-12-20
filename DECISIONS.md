@@ -262,3 +262,36 @@ more).
 ## D40. Milestones B0-B9 confirmed, target 2027-01-09 (Raza)
 The list in `PLAN.md` is approved. There is no hard deadline; the aim is to
 finish within three weeks of 2026-12-19.
+
+# B0: workspace split
+
+## D41. The core returns errors instead of crashing (Raza)
+A crash in a kernel takes down the whole machine. Every `expect`, `unwrap`
+and `assert!` in the core's non-test code is now an error
+(`ConfigError`, `QueueError::Corrupt`, `TableError`), and a failed `add`
+undoes itself. Time sums saturate instead of overflowing. The test
+self-checks (`check_invariants`) stay. **Rejected:** keeping the crashes.
+
+## D42. The number of processes is capped (Raza)
+`Manager::with_max_processes`, checked before a real process is spawned.
+Exited processes count until removed, because they still use memory.
+**Why:** without a cap one program can use up all memory. **Rejected:**
+waiting until B5. The default of 256 is the agent's pick (Default).
+
+## D43. No third-party code in the core or kernel (Raza)
+Exceptions need Raza's approval. The likely one is a well-reviewed
+cryptography library for signed programs. The Mac-side crate keeps `nix`
+and `ctrlc`. **Rejected:** allowing popular libraries.
+
+## D44. No floating point in the kernel (Raza)
+The kernel is built for `aarch64-unknown-none-softfloat`. **Why:** the
+floating-point registers hold programs' data; a kernel that uses them must
+save and restore them perfectly or it leaks or corrupts that data.
+Programs may still use floating point. **Rejected:** allowing it.
+
+## D45. Where things went in the split (Default)
+- The simulator and the Topic 1 ownership exercises live in `minios-host`.
+- Scheduler tests driven by the simulator moved with it, to
+  `minios-host/tests/scheduling.rs`, with the same checks.
+- `FakeExecutor` is compiled for tests only, so it never reaches the kernel.
+- Release builds keep integer overflow checks on.

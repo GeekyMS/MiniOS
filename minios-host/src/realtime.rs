@@ -5,9 +5,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
-use crate::manager::{Manager, ManagerError, TickOutcome};
-use crate::process::ProcId;
-use crate::stats::Metrics;
+use minios_core::manager::{Manager, ManagerError, TickOutcome};
+use minios_core::process::ProcId;
+use minios_core::stats::Metrics;
 
 /// How a `run_until_idle` call ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

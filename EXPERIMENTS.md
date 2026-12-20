@@ -179,3 +179,14 @@ the deterministic test, and 0 failures in 300 full-suite runs with 10 copies
 running in parallel (peak load average above 9). The rate of the original
 race is too low to prove the fix statistically, so the test that forces the
 same state is the real guard.
+
+## B0 — workspace split
+
+**Tests: 122 passing, in debug and release** (84 core unit, 14 host unit, 12
+simulator-driven, 12 real processes). The 116 earlier tests all remain; the
+zero-slice test now expects an error instead of a panic. The 6 new ones
+cover the process cap (3), bad CFS settings, a failed enqueue, and a huge
+tick.
+
+`minios-core` and `kernel` build for `aarch64-unknown-none-softfloat`. No
+`worker` process was left behind.
