@@ -596,3 +596,33 @@ the FAT32 reader in the kernel (against D33).
 - If the file-system program crashes, programs asking it get an error. The
   kernel does not restart it.
 
+## D87. Narrower folder tickets come back in the file system's answer (Raza)
+A program asks the file system to open a folder under one it holds; the
+answer carries a new ticket for just that folder. Only the program serving
+a talking point can make tickets for it, at most one per answer, and the
+kernel adds it to the asker's list. This extends D74: besides being handed
+over at start, a ticket can arrive in an answer. As in Capsicum and Fuchsia.
+**Rejected:** folder tickets made only by the kernel from a fixed list at
+boot (the B7 shell could not hand out a folder it picks); the kernel
+narrowing tickets on request (more kernel code, two programs per request).
+
+## D88. File details for B6a (Default)
+- Opening a file also gives a ticket, and reads name that ticket, a place
+  and a length. The number the file system puts in each ticket says which
+  folder or file it is, and the kernel stamps it on every message, so the
+  file system keeps no list of who opened what: nothing to fill up, nothing
+  to mix up between programs.
+- Paths are names separated by `/`. `.` and `..` are refused outright, so
+  nothing can climb out of a folder. Only short names (8.3) for now: no long
+  file names, which keeps the disk reader smaller.
+- FAT32 is recognised by its header, and small disks are accepted (as Linux
+  does), so the memory disk can be 1 MB. It is built at compile time and
+  kept in the kernel image.
+- A message is at most 1024 bytes each way. Only the kernel creates talking
+  points: one, for the file system. A new request lets a program give up a
+  ticket to free its slot.
+- Rust programs make requests through one small module of their runtime,
+  which needs `unsafe` for the instruction that calls the kernel. The file
+  system program itself forbids `unsafe`. Program-side `unsafe` cannot
+  weaken the kernel: the kernel already treats every program as hostile.
+

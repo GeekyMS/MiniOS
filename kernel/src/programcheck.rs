@@ -9,9 +9,10 @@ use crate::arch::memory::{self, allocate_program_frame, free_program_frame, with
 use crate::arch::qemu;
 use crate::arch::timer::now_us;
 use crate::console::println;
-use crate::programs::{self, Started};
-use crate::threads;
+use crate::elf::ElfError;
+use crate::programs::{self, StartError, Started};
 use crate::tickets::Ticket;
+use crate::{talk, threads};
 
 const LIMIT: usize = 256 << 10;
 
@@ -47,14 +48,22 @@ fn run(_: usize) {
     check("64 programs can run at once", naps.len() == 64);
     wait_for(&naps);
 
-    let (slowest, _) = attack();
+    let refused = programs::start("writable_code", LIMIT, &[]);
+    check(
+        "a program file with writable code is refused",
+        matches!(refused, Err(StartError::BadProgram(ElfError::WritableCode))),
+    );
+    // Serves every round, so its memory is in use before the first.
+    let disk = programs::start_file_system(LIMIT);
+
+    let (slowest, _) = attack(disk);
     println!("longest wait for the processor: {} ms", slowest / 1000);
     check(
         "the kernel keeps running while programs attack",
         slowest < 1_000_000,
     );
     let before = usage();
-    let (_, all) = attack();
+    let (_, all) = attack(disk);
     check("every hostile program started", all);
     let after = usage();
     if after != before {
@@ -69,7 +78,7 @@ fn run(_: usize) {
 /// Starts every hostile program and waits for them to end. Returns the
 /// longest the kernel had to wait for the processor meanwhile, and whether
 /// all of them started.
-fn attack() -> (u64, bool) {
+fn attack(disk: Ticket) -> (u64, bool) {
     let mut ids = Vec::new();
     let mut all = true;
     let start = |name: &str| Ticket::Start(programs::built_in(name).unwrap_or(u8::MAX));
@@ -114,8 +123,19 @@ fn attack() -> (u64, bool) {
         ("orphan_maker", LIMIT, [start("spin")].to_vec()),
         ("bomb", 4 * LIMIT, [start("bomb")].to_vec()),
         ("recycler", LIMIT, [start("quiet")].to_vec()),
+        ("fs_attacks", LIMIT, [disk].to_vec()),
     ];
-    for (name, limit, tickets) in plain.into_iter().chain(with_tickets) {
+    // A server that misbehaves and crashes, and its one caller.
+    let point = talk::new_point().unwrap_or(u8::MAX);
+    let talkers = [
+        ("bad_server", LIMIT, [Ticket::Serve(point)].to_vec()),
+        (
+            "stranded",
+            LIMIT,
+            [Ticket::Talk { point, badge: 5 }].to_vec(),
+        ),
+    ];
+    for (name, limit, tickets) in plain.into_iter().chain(with_tickets).chain(talkers) {
         match programs::start(name, limit, &tickets) {
             Ok(Started { id, .. }) => ids.push(id),
             Err(why) => {

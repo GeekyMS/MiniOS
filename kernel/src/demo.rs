@@ -1,4 +1,5 @@
-//! What the kernel shows when it starts: a program that starts two more, a few threads
+//! What the kernel shows when it starts: a program that starts two more,
+//! the file system with a program reading through it, a few threads
 //! competing for the processor, and an echo of whatever is typed.
 use minios_core::process::ProcId;
 
@@ -22,6 +23,15 @@ pub fn start() {
     let started = programs::start("launcher", PROGRAM_LIMIT, &[Ticket::Print, hello, intruder]);
     if let Err(why) = started {
         panic!("cannot start the launcher: {why:?}");
+    }
+    // The librarian gets the whole disk, and hands `reader` one folder.
+    let disk = programs::start_file_system(PROGRAM_LIMIT);
+    let Some(reader) = tickets("reader") else {
+        panic!("the reader program is missing");
+    };
+    let tickets = [Ticket::Print, disk, reader];
+    if let Err(why) = programs::start("librarian", PROGRAM_LIMIT, &tickets) {
+        panic!("cannot start the librarian: {why:?}");
     }
     // A program that has run and is now waiting in a request: the kernel
     // must not see its memory, even right after serving it.

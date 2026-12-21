@@ -213,6 +213,8 @@ fn is_link(entry: u64) -> bool {
 pub enum ProgramAccess {
     Code,
     Data,
+    /// Constants: neither writable nor runnable.
+    ReadOnly,
 }
 
 impl ProgramAccess {
@@ -223,6 +225,7 @@ impl ProgramAccess {
             | match self {
                 ProgramAccess::Code => READ_ONLY,
                 ProgramAccess::Data => NO_PROGRAM_RUN,
+                ProgramAccess::ReadOnly => READ_ONLY | NO_PROGRAM_RUN,
             }
     }
 }
@@ -251,8 +254,14 @@ pub fn link_target(entry: u64) -> Option<usize> {
 /// Checks one page entry of a program's tables, and returns where it points.
 pub fn check_program_page(entry: u64) -> Result<usize, &'static str> {
     let physical = (entry & ADDRESS) as usize;
-    if entry & !ADDRESS == ProgramAccess::Code.bits()
-        || entry & !ADDRESS == ProgramAccess::Data.bits()
+    let rules = entry & !ADDRESS;
+    if [
+        ProgramAccess::Code,
+        ProgramAccess::Data,
+        ProgramAccess::ReadOnly,
+    ]
+    .iter()
+    .any(|a| a.bits() == rules)
     {
         return Ok(physical);
     }
@@ -415,6 +424,10 @@ mod tests {
         let data = program_page(4 * PAGE, ProgramAccess::Data);
         assert_eq!(check_program_page(code), Ok(3 * PAGE));
         assert_eq!(check_program_page(data), Ok(4 * PAGE));
+        let constant = program_page(5 * PAGE, ProgramAccess::ReadOnly);
+        assert_eq!(check_program_page(constant), Ok(5 * PAGE));
+        assert_ne!(constant & READ_ONLY, 0);
+        assert_ne!(constant & NO_PROGRAM_RUN, 0);
         // Code: read-only for everyone, runnable only by the program.
         assert_ne!(code & READ_ONLY, 0);
         assert_eq!(code & NO_PROGRAM_RUN, 0);

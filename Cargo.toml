@@ -1,8 +1,10 @@
 [workspace]
 resolver = "3"
-members = ["minios-core", "minios-host", "kernel"]
+members = ["minios-core", "minios-host", "minios-fat", "kernel"]
 # The kernel is left out so plain `cargo run` / `cargo test` work on the Mac.
-default-members = ["minios-core", "minios-host"]
+default-members = ["minios-core", "minios-host", "minios-fat"]
+# Programs for MiniOS have their own workspace, built for the Pi only.
+exclude = ["user"]
 
 [workspace.package]
 version = "0.1.0"

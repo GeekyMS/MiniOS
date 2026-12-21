@@ -7,6 +7,10 @@ edition.workspace = true
 [dependencies]
 minios-core = { path = "../minios-core" }
 
+# Builds the memory disk (D83). Our own code only (D43).
+[build-dependencies]
+minios-fat = { path = "../minios-fat", features = ["make"] }
+
 [features]
 # Build for the Pi 4. Without it the kernel is for the Pi 3.
 pi4 = []

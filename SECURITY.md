@@ -5,10 +5,12 @@ from the start (D31). This file records what we defend against, how, and
 where each defense gets built. Read it before every milestone and update it
 in the same commit as the code.
 
-**Status: B5 done. The kernel runs untrusted programs at EL0, each in its
+**Status: B6a done. The kernel runs untrusted programs at EL0, each in its
 own memory, and survives a set of hostile ones. Programs can do only what
 their tickets allow (D66), and start other programs with part of what they
-hold (B5b).** Nothing here counts as a
+hold. The file system is a program like any other (D33), reached by
+messages, and a folder ticket reaches only that folder (D81). The SD card
+comes in B6b.** Nothing here counts as a
 defense until a test attacks it and the attack fails.
 
 Hardware facts below were written from general knowledge of the boards.
@@ -60,16 +62,16 @@ Status: Planned, Partial, Tested, or Gap (known, not defended).
 |---|---|---|---|---|
 | C1 | Reading or changing another program's memory | Separate page tables per process | B5 | Partial: own page tables and address-space number per program, all its pages checked to be its own at start. No test has one program aim at another's address yet |
 | C2 | Gaining privileges | Capabilities (D32): no access that was not handed over | B5 | Tested: printing and starting need tickets; forged, missing and wrong-kind tickets are refused |
-| C3 | Confused deputy (tricking a privileged program into misusing its access) | Capabilities (D32): the request carries its own access | B5, B7 | Partial: every request names the ticket it uses. No program serves others yet, so there is no deputy to trick |
+| C3 | Confused deputy (tricking a privileged program into misusing its access) | Capabilities (D32): the request carries its own access | B5, B7 | Partial: every request names the ticket it uses, and the kernel stamps every message with the caller's ticket number, so the file system acts with the caller's access, never its own (tested). Programs that serve others beyond the file system come later |
 | C4 | Child processes inheriting too much | `spawn` lists exactly what the child gets (D34) | B5 | Tested: a started program gets only the tickets chosen and memory lent out of its starter's limit |
 | C5 | Using up CPU, memory or process slots | Preemption, plus per-process limits | B4, B5 | Partial: thread count and name length capped; no thread or program can keep the processor or run without being charged (tested). Memory limit per program, page tables included (tested). Programs started by programs share their first ancestor's limit (tested with a program that keeps starting copies of itself). Not limited: how much a program with the print ticket prints |
 
 ### Files, programs and supply chain
 | # | Attack | Planned defense | Where | Status |
 |---|---|---|---|---|
-| D-1 | Malicious program file | Strict ELF loader with bounds checks; rejects writable+executable segments; fuzzed on the Mac | B7 | Planned |
-| D-2 | Malicious file system image | Same treatment for the FAT32 parser | B6 | Planned |
-| D-3 | Path tricks such as `../` | Paths resolved in one place, relative to what was granted | B6 | Planned |
+| D-1 | Malicious program file | Strict ELF loader with bounds checks; rejects writable+executable segments; fuzzed on the Mac | B6, B7 | Partial: the loader (D85) is tested on the Mac with an attack per rule and 50,000 damaged files, and in QEMU with a real program made writable and runnable. Only programs built into the kernel go through it until B7 |
+| D-2 | Malicious file system image | Same treatment for the FAT32 parser | B6 | Partial: the reader is tested on the Mac with hand-made traps (chains that loop or leave the disk, lying sizes and headers) and 20,000 damaged disks, and runs outside the kernel. Not yet tried on a damaged disk in QEMU |
+| D-3 | Path tricks such as `../` | Paths resolved in one place, relative to what was granted | B6 | Tested: `..`, `.`, a leading `/` and empty parts are refused; from a folder ticket, nothing outside it can be named |
 | D-4 | Tampered or unknown programs | Signed programs (D35) | B7 | Planned |
 | D-5 | Malicious dependency | Dependencies kept minimal, versions locked, each one justified in `DECISIONS.md` | All | Partial: core and kernel have no third-party code (D43) |
 
@@ -228,6 +230,48 @@ Known gaps:
   no chance to clean up. Nothing it holds needs cleaning up yet.
 - A starter waiting for its programs to end checks every 10 ms, so ending a
   large tree takes a little while; the processor is shared fairly meanwhile.
+
+## Files and talking between programs (B6a)
+
+Attacked by hostile programs in QEMU, two rounds per run, and on the Mac
+for the disk reader and the program loader. Each defense was also removed
+to see a test fail (see `EXPERIMENTS.md`).
+
+| Attack | Defense |
+|---|---|
+| Reading outside the folder it was given, with `..`, `/`, `.` or empty parts | Refused before the disk is read (D81, D88) |
+| Forging a ticket, or one for another folder or file | Tickets live in the kernel; the number on each is chosen by the file system and stamped by the kernel (D81) |
+| Using a file ticket as a folder, a folder as a file, or a ticket of the wrong kind | Refused |
+| Malformed messages: empty, unknown, cut short | Refused; the file system reads only the bytes that arrived |
+| Messages longer than allowed, or from or into memory it does not have | Refused by the kernel |
+| Getting the kernel to write into its own code or constants (a way round W^X) | The kernel writes into a program only where the program could write itself |
+| An answer bigger than the room the caller gave | Refused, never cut or overrun |
+| Filling its ticket list with opened files | Refused when full; it can give tickets up |
+| A server that answers when nobody asked, sends too much, or takes a message too big for it | Refused; the caller is told |
+| A server that crashes while a caller waits | The caller, and every later caller, is told nobody serves the point (D86) |
+| A booby-trapped disk | The reader checks every number, bounds every chain, and runs as a program: at worst it crashes alone |
+| A program file with writable code, fix-ups into code, libraries, or parts out of bounds | Refused by the loader before any memory is used (D85) |
+
+Known gaps:
+- **A server can keep a caller waiting forever** by never answering. The
+  caller trusts its server to answer; there are no time limits yet. Only the
+  kernel starts servers (one: the file system), so only a bug can do this
+  for now.
+- A program that calls a point it serves waits for itself forever. It harms
+  only itself.
+- If the file system crashes, nothing restarts it (D86). Programs get an
+  error from then on.
+- Tickets cannot be taken back (D74). A file ticket stays usable while the
+  file system runs; harmless while files are read-only (D82).
+- Only short (8.3) names (D88).
+- Each waiting message holds up to 1 KB of kernel memory. Each program can
+  have only one message waiting, so the total is bounded by the number of
+  programs.
+- Rust programs make requests through one small `unsafe` module in their
+  runtime (D88). It cannot weaken the kernel, which treats every program as
+  hostile.
+- The disk reader has not been run on a damaged disk inside QEMU; it is
+  tested on the Mac, where the same code runs.
 
 ## The GPU and DMA path (D38)
 

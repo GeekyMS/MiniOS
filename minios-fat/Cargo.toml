@@ -1,0 +1,16 @@
+[package]
+name = "minios-fat"
+version.workspace = true
+edition.workspace = true
+
+# Reads FAT32 disks, read-only (D82, D83). No dependencies (D43).
+[features]
+# Builds disk images. Needs `std`: for tests and the kernel's build only.
+make = []
+
+# Tests use the image builder.
+[dev-dependencies]
+minios-fat = { path = ".", features = ["make"] }
+
+[lints.rust]
+unsafe_code = "forbid"

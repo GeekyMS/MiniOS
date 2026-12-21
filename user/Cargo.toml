@@ -1,0 +1,19 @@
+# Programs that run on MiniOS, at EL0 (D85). Built by the kernel's build
+# script and kept inside the kernel until there is a loader for files (B7).
+[workspace]
+resolver = "3"
+members = ["runtime", "fs", "librarian", "reader", "attacks"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+
+[profile.release]
+panic = "abort"
+opt-level = "s"
+codegen-units = 1
+# WHY: as in the kernel, integer overflow must never wrap silently (A8).
+overflow-checks = true
+
+[profile.dev]
+panic = "abort"

@@ -1,0 +1,13 @@
+[build]
+target = "aarch64-unknown-none-softfloat"
+# Programs run wherever the kernel puts them (D70): code that works at any
+# address, each part starting on its own page, nothing writable and runnable.
+rustflags = [
+    "-C", "relocation-model=pie",
+    "-C", "link-arg=-pie",
+    "-C", "link-arg=--no-dynamic-linker",
+    "-C", "link-arg=-znorelro",
+    "-C", "link-arg=-zseparate-loadable-segments",
+    "-C", "link-arg=-zmax-page-size=4096",
+    "-C", "link-arg=-znognustack",
+]

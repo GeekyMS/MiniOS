@@ -379,3 +379,62 @@ folder between copies. The copies keep their files' old timestamps, so the
 build tool reused the previous copy's broken build, and three results were
 really the third mutation again. Rerun with a build folder per copy (above).
 
+## B6a — files
+
+**Tests: 202 passing** (86 core, 43 kernel logic on the Mac, 24 that boot the
+kernel, 11 disk reader, 14 host, 12 simulator-driven, 12 real processes). The
+full suite passed twice after the last change below.
+
+The release kernel's demo: the kernel starts the file system with the memory
+disk, then `librarian` with a ticket to the whole disk. The librarian opens
+DOCS, gets back a ticket for DOCS only, and starts `reader` with just that.
+
+```
+[librarian] the disk holds: DOCS, SECRET, HELLO.TXT
+[librarian] starting reader with the DOCS folder only
+[reader] NOTE.TXT says:
+[reader] this note lives in DOCS, the only folder reader was given
+[reader] ../SECRET/KEY.TXT: refused, cannot climb out
+[reader] SECRET/KEY.TXT: not found from here
+program reader ended: exited with code 0
+program librarian ended: exited with code 0
+```
+
+The disk reader was fed 20,000 randomly damaged disks, and the program loader
+50,000 randomly damaged program files, on the Mac. Neither crashed or looped.
+
+New hostile programs, two rounds each, in the hostile-program test:
+`fs_attacks` (climbing out, forged and wrong tickets, short and oversized
+messages, writing answers into its own code), `bad_server` (answers too big,
+answers it was not asked for, abandons a caller, then crashes while callers
+wait) and `stranded` (the caller on the other side, which checks it gets the
+right refusal each time). A program file with writable code is refused.
+Program and kernel memory still came back exactly between rounds.
+
+Broken on purpose, 8 defenses, each in its own copy with its own build folder:
+
+| Defense removed | Caught by |
+|---|---|
+| `..` refused in paths | Disk reader test, and the release demo read SECRET |
+| Kernel writes answers only into writable memory | `fs_attacks` (exit 35) |
+| Kernel stamps each message with the ticket's badge | `fs_attacks` (exit 8) |
+| An abandoned caller is told | **Missed at first**; caught after `bad_server` learned to abandon a caller (the test ran out of time) |
+| Loader refuses parts that are both writable and runnable | Loader tests |
+| Loader fix-ups only into data | Loader tests |
+| Answer must fit the caller's room | `stranded` (exit 3, then the test ran out of time) |
+| Callers told when their server crashes | `stranded` never ended; the test ran out of time |
+
+Two real bugs the tests found, both fixed:
+1. **Loader overflow.** A program file claiming a huge memory size made the
+   page count overflow. It is now refused before any arithmetic.
+2. **The file system read stale bytes.** `fs_attacks` sent a message shorter
+   than the request needs, and the server read the missing part from the
+   previous message still in its buffer. It now reads only what was sent.
+
+My own test mistakes, fixed: a folder-loop disk ended early, so it never
+looped; a hand-built program file had parts I meant to be apart touching, and
+headers overlapping its tables.
+
+Not measured this time: the longest wait for the processor during the
+hostile test (B5a's figure). To capture at the next test run.
+

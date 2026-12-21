@@ -34,6 +34,9 @@ mod interrupts;
 #[forbid(unsafe_code)]
 mod kmain;
 // The rest are also built on the Mac, where their tests run.
+#[cfg(any(test, all(target_os = "none", not(feature = "pi4"))))]
+#[forbid(unsafe_code)]
+mod elf;
 #[cfg(any(test, target_os = "none"))]
 #[forbid(unsafe_code)]
 mod frames;
@@ -79,6 +82,9 @@ mod slots;
 #[cfg(all(target_os = "none", not(feature = "pi4")))]
 #[forbid(unsafe_code)]
 mod space;
+#[cfg(all(target_os = "none", not(feature = "pi4")))]
+#[forbid(unsafe_code)]
+mod talk;
 #[cfg(all(target_os = "none", feature = "test-threads"))]
 #[forbid(unsafe_code)]
 mod threadcheck;

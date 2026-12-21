@@ -1,0 +1,9 @@
+# Hostile programs for the kernel's tests. Built always, carried inside the
+# kernel only in test builds.
+[package]
+name = "attacks"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+minios-user = { path = "../runtime" }

@@ -11,9 +11,11 @@ use crate::arch::lock::Lock;
 use crate::arch::programs as images;
 use crate::arch::{self, Context, Stopped};
 use crate::console::println;
+use crate::elf::{ElfError, Image};
 use crate::paging::PAGE;
-use crate::requests::{self, MAX_WRITE, Refusal, Request};
-use crate::space::{Space, SpaceError};
+use crate::requests::{self, MAX_MESSAGE, MAX_WRITE, Refusal, Request};
+use crate::space::{Code, Space, SpaceError};
+use crate::talk::{self, Message};
 use crate::threads;
 use crate::tickets::{Ticket, Tickets};
 
@@ -23,89 +25,120 @@ const DETAILED: bool = cfg!(debug_assertions) && !cfg!(feature = "test-release-r
 /// How often a waiting program checks whether it should stop.
 const CHECK_MS: u64 = 10;
 
+/// The memory disk, built with the kernel (D83, D88).
+static DISK: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/disk.img"));
+const BLOCK: usize = 512;
+
+/// A built-in program: plain assembly code, or a program file written in
+/// Rust that the loader checks before every start (D85).
+#[derive(Clone, Copy)]
+enum Kind {
+    Flat(fn() -> &'static [u8]),
+    Elf(&'static [u8]),
+}
+
+macro_rules! elf {
+    ($name:literal) => {
+        Kind::Elf(include_bytes!(concat!(env!("OUT_DIR"), "/", $name)))
+    };
+}
+
 /// The programs built into the kernel (D78). A start ticket names one by its
 /// place in this list.
-type Image = fn() -> &'static [u8];
-static BUILT_IN: &[(&str, Image)] = &[
-    ("hello", images::hello),
-    ("intruder", images::intruder),
-    ("launcher", images::launcher),
+static BUILT_IN: &[(&str, Kind)] = &[
+    ("hello", Kind::Flat(images::hello)),
+    ("intruder", Kind::Flat(images::intruder)),
+    ("launcher", Kind::Flat(images::launcher)),
+    ("fs", elf!("fs")),
+    ("librarian", elf!("librarian")),
+    ("reader", elf!("reader")),
+    #[cfg(feature = "test-programs")]
+    ("writable_code", elf!("writable_code")),
+    #[cfg(feature = "test-programs")]
+    ("fs_attacks", elf!("fs_attacks")),
+    #[cfg(feature = "test-programs")]
+    ("bad_server", elf!("bad_server")),
+    #[cfg(feature = "test-programs")]
+    ("stranded", elf!("stranded")),
     #[cfg(any(feature = "test-programs", feature = "test-peek-program"))]
-    ("nap", images::nap),
+    ("nap", Kind::Flat(images::nap)),
     #[cfg(feature = "test-programs")]
-    ("read_kernel", images::read_kernel),
+    ("read_kernel", Kind::Flat(images::read_kernel)),
     #[cfg(feature = "test-programs")]
-    ("write_kernel", images::write_kernel),
+    ("write_kernel", Kind::Flat(images::write_kernel)),
     #[cfg(feature = "test-programs")]
-    ("run_kernel", images::run_kernel),
+    ("run_kernel", Kind::Flat(images::run_kernel)),
     #[cfg(feature = "test-programs")]
-    ("read_nothing", images::read_nothing),
+    ("read_nothing", Kind::Flat(images::read_nothing)),
     #[cfg(feature = "test-programs")]
-    ("write_code", images::write_code),
+    ("write_code", Kind::Flat(images::write_code)),
     #[cfg(feature = "test-programs")]
-    ("run_data", images::run_data),
+    ("run_data", Kind::Flat(images::run_data)),
     #[cfg(feature = "test-programs")]
-    ("run_stack", images::run_stack),
+    ("run_stack", Kind::Flat(images::run_stack)),
     #[cfg(feature = "test-programs")]
-    ("overflow_stack", images::overflow_stack),
+    ("overflow_stack", Kind::Flat(images::overflow_stack)),
     #[cfg(feature = "test-programs")]
-    ("mask_interrupts", images::mask_interrupts),
+    ("mask_interrupts", Kind::Flat(images::mask_interrupts)),
     #[cfg(feature = "test-programs")]
-    ("read_system_register", images::read_system_register),
+    (
+        "read_system_register",
+        Kind::Flat(images::read_system_register),
+    ),
     #[cfg(feature = "test-programs")]
-    ("change_page_tables", images::change_page_tables),
+    ("change_page_tables", Kind::Flat(images::change_page_tables)),
     #[cfg(feature = "test-programs")]
-    ("call_el2", images::call_el2),
+    ("call_el2", Kind::Flat(images::call_el2)),
     #[cfg(feature = "test-programs")]
-    ("call_el3", images::call_el3),
+    ("call_el3", Kind::Flat(images::call_el3)),
     #[cfg(feature = "test-programs")]
-    ("return_to_kernel", images::return_to_kernel),
+    ("return_to_kernel", Kind::Flat(images::return_to_kernel)),
     #[cfg(feature = "test-programs")]
-    ("wait_for_interrupt", images::wait_for_interrupt),
+    ("wait_for_interrupt", Kind::Flat(images::wait_for_interrupt)),
     #[cfg(feature = "test-programs")]
-    ("flush_caches", images::flush_caches),
+    ("flush_caches", Kind::Flat(images::flush_caches)),
     #[cfg(feature = "test-programs")]
-    ("zero_cache_line", images::zero_cache_line),
+    ("zero_cache_line", Kind::Flat(images::zero_cache_line)),
     #[cfg(feature = "test-programs")]
-    ("read_clock", images::read_clock),
+    ("read_clock", Kind::Flat(images::read_clock)),
     #[cfg(feature = "test-programs")]
-    ("read_cycle_counter", images::read_cycle_counter),
+    ("read_cycle_counter", Kind::Flat(images::read_cycle_counter)),
     #[cfg(feature = "test-programs")]
-    ("use_floating_point", images::use_floating_point),
+    ("use_floating_point", Kind::Flat(images::use_floating_point)),
     #[cfg(feature = "test-programs")]
-    ("breakpoint", images::breakpoint),
+    ("breakpoint", Kind::Flat(images::breakpoint)),
     #[cfg(feature = "test-programs")]
-    ("misaligned_jump", images::misaligned_jump),
+    ("misaligned_jump", Kind::Flat(images::misaligned_jump)),
     #[cfg(feature = "test-programs")]
-    ("bad_requests", images::bad_requests),
+    ("bad_requests", Kind::Flat(images::bad_requests)),
     #[cfg(feature = "test-programs")]
-    ("registers", images::registers),
+    ("registers", Kind::Flat(images::registers)),
     #[cfg(feature = "test-programs")]
-    ("greedy", images::greedy),
+    ("greedy", Kind::Flat(images::greedy)),
     #[cfg(feature = "test-programs")]
-    ("spin", images::spin),
+    ("spin", Kind::Flat(images::spin)),
     #[cfg(feature = "test-programs")]
-    ("spoof", images::spoof),
+    ("spoof", Kind::Flat(images::spoof)),
     #[cfg(feature = "test-programs")]
-    ("snoop", images::snoop),
+    ("snoop", Kind::Flat(images::snoop)),
     #[cfg(feature = "test-programs")]
-    ("fuzz", images::fuzz),
+    ("fuzz", Kind::Flat(images::fuzz)),
     #[cfg(feature = "test-programs")]
-    ("quiet", images::quiet),
+    ("quiet", Kind::Flat(images::quiet)),
     #[cfg(feature = "test-programs")]
-    ("no_tickets", images::no_tickets),
+    ("no_tickets", Kind::Flat(images::no_tickets)),
     #[cfg(feature = "test-programs")]
-    ("parent", images::parent),
+    ("parent", Kind::Flat(images::parent)),
     #[cfg(feature = "test-programs")]
-    ("child_no_print", images::child_no_print),
+    ("child_no_print", Kind::Flat(images::child_no_print)),
     #[cfg(feature = "test-programs")]
-    ("child_print", images::child_print),
+    ("child_print", Kind::Flat(images::child_print)),
     #[cfg(feature = "test-programs")]
-    ("orphan_maker", images::orphan_maker),
+    ("orphan_maker", Kind::Flat(images::orphan_maker)),
     #[cfg(feature = "test-programs")]
-    ("bomb", images::bomb),
+    ("bomb", Kind::Flat(images::bomb)),
     #[cfg(feature = "test-programs")]
-    ("recycler", images::recycler),
+    ("recycler", Kind::Flat(images::recycler)),
 ];
 
 /// The number of a built-in program, for a start ticket.
@@ -140,6 +173,11 @@ struct Program {
     space: Space,
     context: Context,
     tickets: Tickets,
+    /// Its kernel thread, once running.
+    thread: Option<ProcId>,
+    /// The talking point and caller of the last message it received and has
+    /// not answered yet.
+    held: Option<(u8, usize)>,
 }
 
 /// Programs that are ready but whose thread has not picked them up yet.
@@ -162,6 +200,8 @@ pub struct Started {
 #[derive(Debug)]
 pub enum StartError {
     NoSuchProgram,
+    /// The loader refused its file (D85).
+    BadProgram(ElfError),
     Memory(SpaceError),
     Thread(ManagerError),
 }
@@ -174,18 +214,36 @@ pub fn start(name: &str, limit: usize, tickets: &[Ticket]) -> Result<Started, St
     launch(number, limit, Tickets::of(tickets), None)
 }
 
+/// Starts the file system program on the memory disk (D33, D84). Returns a
+/// ticket for the whole disk.
+pub fn start_file_system(limit: usize) -> Ticket {
+    let Some(point) = talk::new_point() else {
+        panic!("no talking point for the file system");
+    };
+    let tickets = [Ticket::Serve(point), Ticket::Disk];
+    if let Err(why) = start("fs", limit, &tickets) {
+        panic!("cannot start the file system: {why:?}");
+    }
+    Ticket::Talk { point, badge: 0 }
+}
+
 fn launch(
     number: u8,
     limit: usize,
     tickets: Tickets,
     starter: Option<usize>,
 ) -> Result<Started, StartError> {
-    let &(name, image) = BUILT_IN
+    let &(name, kind) = BUILT_IN
         .get(usize::from(number))
         .ok_or(StartError::NoSuchProgram)?;
-    let space = Space::new(image(), limit).map_err(StartError::Memory)?;
+    let code = match kind {
+        Kind::Flat(bytes) => Code::Flat(bytes()),
+        Kind::Elf(bytes) => Code::Elf(Image::check(bytes).map_err(StartError::BadProgram)?),
+    };
+    let space = Space::new(&code, limit).map_err(StartError::Memory)?;
     let layout = *space.layout();
-    let context = Context::new(layout.code, layout.stack_top, space.register());
+    let entry = layout.code + code.entry();
+    let context = Context::new(entry, layout.stack_top, space.register());
     let key = NEXT.fetch_add(1, Ordering::Relaxed);
     let no_memory = || StartError::Memory(SpaceError::NoMemory);
     RECORDS.with(|r| {
@@ -204,6 +262,8 @@ fn launch(
         space,
         context,
         tickets,
+        thread: None,
+        held: None,
     };
     let waiting = WAITING.with(|w| {
         w.try_reserve(1).map_err(|_| no_memory())?;
@@ -240,7 +300,15 @@ fn run(key: usize) {
     let Some(mut program) = take(key) else {
         return;
     };
+    program.thread = threads::current();
     let ending = program.run();
+
+    // Whoever waits on a point it served is told, and its own message, if
+    // it was waiting for an answer, is dropped (D86).
+    for point in program.tickets.served() {
+        talk::close(point);
+    }
+    talk::forget(key);
 
     // Everything it started ends with it (D76), before it gives its memory
     // back, so that no program outlives the one responsible for it.
@@ -319,7 +387,7 @@ impl Program {
                 Stopped::Request => {}
             }
             let x = &self.context.x;
-            let request = requests::decode(x[8], [x[0], x[1], x[2]]);
+            let request = requests::decode(x[8], [x[0], x[1], x[2], x[3]]);
             let answer = match request {
                 Ok(Request::Exit(code)) => return Ending::Exited(code),
                 Ok(request) => self.serve(request),
@@ -327,7 +395,7 @@ impl Program {
             };
             let (first, second) = answer.unwrap_or_else(|r| (r.answer(), 0));
             self.context.x[0] = first;
-            if let Ok(Request::Wait { .. }) = request {
+            if request.is_ok_and(|r| r.answers_twice()) {
                 self.context.x[1] = second;
             }
         }
@@ -370,7 +438,163 @@ impl Program {
                 chosen,
             } => one(self.start(ticket, limit, chosen)?),
             Request::Wait { ticket } => self.wait(ticket),
+            Request::Call {
+                ticket,
+                address,
+                length,
+                room,
+            } => self.call(ticket, address, length as usize, room as usize),
+            Request::Receive {
+                ticket,
+                address,
+                room,
+            } => self.receive(ticket, address, room as usize),
+            Request::Reply {
+                ticket,
+                address,
+                length,
+                give,
+            } => one(self.reply(ticket, address, length as usize, give)?),
+            Request::Drop { ticket } => match self.tickets.give_up(ticket) {
+                Some(_) => one(0),
+                None => Err(Refusal::NoTicket),
+            },
+            Request::ReadBlock {
+                ticket,
+                block,
+                address,
+            } => self.read_block(ticket, block, address),
         }
+    }
+
+    /// Sends a message and waits for the answer (D80). Answers its length,
+    /// and the number of a ticket handed over with it, or `u64::MAX`.
+    fn call(
+        &mut self,
+        ticket: u64,
+        address: u64,
+        length: usize,
+        room: usize,
+    ) -> Result<(u64, u64), Refusal> {
+        let Some(Ticket::Talk { point, badge }) = self.tickets.get(ticket) else {
+            return Err(Refusal::NoTicket);
+        };
+        // Refused now, before the server does any work for nothing.
+        let bad = |_| Refusal::BadAddress;
+        self.space.check_write(address, room).map_err(bad)?;
+        let bytes = self.copy_in(address, length)?;
+        let thread = self.thread.ok_or(Refusal::NoMemory)?;
+        let message = Message {
+            caller: self.key,
+            badge,
+            bytes,
+        };
+        talk::send(point, self.key, thread, message)?;
+        let answer = loop {
+            if let Some(answer) = talk::answer_for(self.key) {
+                break answer;
+            }
+            if must_end(self.key) {
+                // Its own run loop ends it next.
+                talk::forget(self.key);
+                return Err(Refusal::NoServer);
+            }
+            threads::pause(CHECK_MS);
+        };
+        let (bytes, give) = answer?;
+        if bytes.len() > room {
+            return Err(Refusal::TooBig);
+        }
+        self.space.write(address, &bytes).map_err(bad)?;
+        let given = match give {
+            Some(badge) => self
+                .tickets
+                .add(Ticket::Talk { point, badge })
+                .ok_or(Refusal::NoRoom)?,
+            None => u64::MAX,
+        };
+        Ok((bytes.len() as u64, given))
+    }
+
+    /// Waits for a message on a point it serves. Answers its length and the
+    /// number stamped on the caller's ticket (D81).
+    fn receive(&mut self, ticket: u64, address: u64, room: usize) -> Result<(u64, u64), Refusal> {
+        let Some(Ticket::Serve(point)) = self.tickets.get(ticket) else {
+            return Err(Refusal::NoTicket);
+        };
+        let bad = |_| Refusal::BadAddress;
+        self.space.check_write(address, room).map_err(bad)?;
+        // A caller it never answered is not left waiting for ever.
+        if let Some((_, caller)) = self.held.take() {
+            talk::answer(caller, Err(Refusal::NoServer));
+        }
+        let thread = self.thread.ok_or(Refusal::NoMemory)?;
+        loop {
+            match talk::take(point, thread) {
+                Some(m) if m.bytes.len() > room => talk::answer(m.caller, Err(Refusal::TooBig)),
+                Some(m) => {
+                    self.space.write(address, &m.bytes).map_err(bad)?;
+                    self.held = Some((point, m.caller));
+                    return Ok((m.bytes.len() as u64, m.badge));
+                }
+                None if must_end(self.key) => return Err(Refusal::NoCaller),
+                None => threads::pause(CHECK_MS),
+            }
+        }
+    }
+
+    /// Answers the message it holds (D80), maybe with a new ticket (D87).
+    fn reply(
+        &mut self,
+        ticket: u64,
+        address: u64,
+        length: usize,
+        give: Option<u64>,
+    ) -> Result<u64, Refusal> {
+        let Some(Ticket::Serve(point)) = self.tickets.get(ticket) else {
+            return Err(Refusal::NoTicket);
+        };
+        match self.held {
+            Some((held, _)) if held == point => {}
+            _ => return Err(Refusal::NoCaller),
+        }
+        let bytes = self.copy_in(address, length)?;
+        if let Some((_, caller)) = self.held.take() {
+            talk::answer(caller, Ok((bytes, give)));
+        }
+        Ok(0)
+    }
+
+    /// Copies `length` bytes of the program's memory into the kernel.
+    fn copy_in(&mut self, address: u64, length: usize) -> Result<Vec<u8>, Refusal> {
+        let mut bytes = Vec::new();
+        bytes
+            .try_reserve_exact(length.min(MAX_MESSAGE))
+            .map_err(|_| Refusal::NoMemory)?;
+        bytes.resize(length.min(MAX_MESSAGE), 0);
+        self.space
+            .read(address, &mut bytes)
+            .map_err(|_| Refusal::BadAddress)?;
+        Ok(bytes)
+    }
+
+    /// Copies one block of the memory disk into the program (D84).
+    /// Answers 0, and how many blocks there are.
+    fn read_block(&mut self, ticket: u64, block: u64, address: u64) -> Result<(u64, u64), Refusal> {
+        let Some(Ticket::Disk) = self.tickets.get(ticket) else {
+            return Err(Refusal::NoTicket);
+        };
+        let blocks = DISK.len() / BLOCK;
+        let start = usize::try_from(block)
+            .ok()
+            .filter(|&b| b < blocks)
+            .ok_or(Refusal::TooBig)?
+            * BLOCK;
+        let bytes = DISK.get(start..start + BLOCK).ok_or(Refusal::TooBig)?;
+        self.space
+            .write(address, bytes)
+            .map_err(|_| Refusal::BadAddress)?;
+        Ok((0, blocks as u64))
     }
 
     /// Starts the program a start ticket names, lending it part of this

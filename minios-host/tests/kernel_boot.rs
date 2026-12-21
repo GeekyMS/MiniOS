@@ -276,6 +276,14 @@ fn the_release_kernel_runs_on_a_pi_3_and_keeps_time() {
         "program intruder ended: touched kernel memory",
         "[launcher] the intruder I started was stopped, as it should be",
         "program launcher ended: exited with code 0",
+        // The file system as a program, and folder tickets (B6).
+        "[librarian] the disk holds: DOCS, SECRET, HELLO.TXT",
+        "[librarian] starting reader with the DOCS folder only",
+        "[reader] this note lives in DOCS, the only folder reader was given",
+        "[reader] ../SECRET/KEY.TXT: refused, cannot climb out",
+        "[reader] SECRET/KEY.TXT: not found from here",
+        "program reader ended: exited with code 0",
+        "program librarian ended: exited with code 0",
     ] {
         assert!(q.output().contains(&format!("\r\n{line}\r\n")), "{line}");
     }
@@ -439,7 +447,8 @@ fn hostile_programs_are_ended_and_the_kernel_carries_on() {
     let mut q = Qemu::boot_with("raspi3b", &k.image, &["-device".into(), loader]);
     assert_eq!(q.exit_code(), 0, "{}", q.output());
     let output = q.output();
-    assert_eq!(output.matches("ok  ").count(), 8, "{output}");
+    assert_eq!(output.matches("ok  ").count(), 9, "{output}");
+    assert!(output.contains("ok   a program file with writable code is refused"));
     // A starter's programs end before it does (D76).
     let spin_ended = output.find("program spin ended").unwrap();
     let starter_ended = output.find("program orphan_maker ended").unwrap();
@@ -487,6 +496,11 @@ fn hostile_programs_are_ended_and_the_kernel_carries_on() {
         ("child_print", "exited with code 8"),
         ("orphan_maker", "exited with code 0"),
         ("recycler", "exited with code 20"),
+        // Every check passed: the exit code is the first that failed.
+        ("fs_attacks", "exited with code 0"),
+        ("stranded", "exited with code 0"),
+        // It crashes on purpose, holding a caller.
+        ("bad_server", "touched memory that is not its own"),
     ];
     let of = |name: &str| -> Vec<&str> {
         endings
@@ -742,4 +756,25 @@ fn only_the_hardware_modules_may_use_unsafe() {
     assert_eq!(allowed, ["mod arch;", "mod board;"]);
     let main = fs::read_to_string(root().join("kernel/src/main.rs")).unwrap();
     assert!(main.contains("#![deny(unsafe_code)]"));
+}
+
+/// Programs need `unsafe` only in the runtime's request module (D88). The
+/// ones that are not attacks forbid it, as does the disk reader.
+#[test]
+fn programs_and_the_disk_reader_forbid_unsafe() {
+    for file in [
+        "user/fs/src/main.rs",
+        "user/librarian/src/main.rs",
+        "user/reader/src/main.rs",
+        "minios-fat/src/lib.rs",
+    ] {
+        let text = fs::read_to_string(root().join(file)).unwrap();
+        assert!(text.contains("#![forbid(unsafe_code)]"), "{file}");
+    }
+    let runtime = fs::read_to_string(root().join("user/runtime/src/lib.rs")).unwrap();
+    assert_eq!(
+        runtime.matches("unsafe {").count(),
+        2,
+        "new unsafe in the runtime"
+    );
 }

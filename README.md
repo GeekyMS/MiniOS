@@ -13,16 +13,23 @@ It grew out of an H230 project in two parts:
   child processes.
 - **Part 2 (in progress):** the same scheduler core running a real kernel on
   bare metal. Done so far: boot, interrupts and the timer, protected kernel
-  memory, kernel threads scheduled by CFS, and untrusted programs running in
-  their own memory with only the permissions (tickets) they were handed.
-  Next: files. See [PLAN.md](PLAN.md) for the milestones and their status.
+  memory, kernel threads scheduled by CFS, untrusted programs running in
+  their own memory with only the permissions (tickets) they were handed,
+  and a file system that runs as an ordinary program, where a ticket for a
+  folder reaches nothing outside it. Next: the SD card. See
+  [PLAN.md](PLAN.md) for the milestones and their status.
 
 ## Layout
 
 - `minios-core/`: the scheduler core, shared by the Mac version and the
   kernel. No `unsafe`, no `std`, no third-party code.
 - `minios-host/`: runs the core on a Mac (simulator, real processes, demos).
+- `minios-fat/`: the FAT32 disk reader, used by the file system program and
+  tested on the Mac. No `unsafe`.
 - `kernel/`: the bare-metal Raspberry Pi kernel.
+- `user/`: programs that run on MiniOS, written in Rust (the file system,
+  demos, and hostile programs for the tests). The kernel's build compiles
+  them and carries them inside it.
 
 ## Documents
 
@@ -62,8 +69,10 @@ MINIOS_MACHINE=raspi4b cargo kernel --features pi4    # Raspberry Pi 4
 
 On the Pi 3 it starts a program that starts two more with only the tickets
 each should have (one well-behaved, one that tries to read the kernel and is
-ended), runs threads of different priority for 5 seconds, then echoes what
-you type. Press Ctrl-C to leave QEMU.
+ended). It starts the file system, and a program that holds the whole disk
+gives another a ticket for one folder; that one reads a file in it and
+fails to get out of it. Then it runs threads of different priority for 5
+seconds and echoes what you type. Press Ctrl-C to leave QEMU.
 
 ## Test
 

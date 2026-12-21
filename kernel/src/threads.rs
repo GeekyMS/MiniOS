@@ -57,7 +57,10 @@ struct Schedule {
     manager: Manager<CfsScheduler, KernelThreads>,
     /// Up to when the running thread has been charged for its time.
     charged_us: u64,
-    sleeping: [Option<(ProcId, u64)>; THREADS],
+    /// Who sleeps until when, and whether `wake` may end it early.
+    sleeping: [Option<(ProcId, u64, bool)>; THREADS],
+    /// Woken before they paused: their next `pause` returns at once.
+    woken: [Option<ProcId>; THREADS],
 }
 
 /// Carries out the scheduler core's decisions.
@@ -140,9 +143,24 @@ impl Schedule {
         }
     }
 
+    fn sleep(&mut self, now_us: u64, ms: u64, wakeable: bool) {
+        let Some(id) = self.manager.running() else {
+            return;
+        };
+        self.charge(now_us, true);
+        let until = now_us.saturating_add(ms.saturating_mul(1000));
+        // There are as many places as threads, so one is always free.
+        let place = self.sleeping.iter_mut().find(|p| p.is_none());
+        if let Some(place) = place
+            && self.manager.suspend(id).is_ok()
+        {
+            *place = Some((id, until, wakeable));
+        }
+    }
+
     fn wake_sleepers(&mut self, now_us: u64) {
         for place in &mut self.sleeping {
-            if let Some((id, until)) = *place
+            if let Some((id, until, _)) = *place
                 && until <= now_us
             {
                 *place = None;
@@ -218,6 +236,7 @@ pub fn start() -> Result<(), &'static str> {
             manager: Manager::with_parts(scheduler, KernelThreads),
             charged_us: 0,
             sleeping: [None; THREADS],
+            woken: [None; THREADS],
         });
     });
     Ok(())
@@ -289,6 +308,9 @@ pub fn exit() -> ! {
             signal: None,
             at_ms: now / 1000,
         };
+        for w in s.woken.iter_mut().filter(|w| **w == Some(id)) {
+            *w = None;
+        }
         if let Err(e) = s.manager.mark_exited(id, info) {
             panic!("cannot end thread {id}: {e:?}");
         }
@@ -309,20 +331,47 @@ pub fn give_way() {
 
 /// Pauses the calling thread for at least this long.
 pub fn sleep_ms(ms: u64) {
+    reschedule(|s, now| s.sleep(now, ms, false));
+}
+
+/// Pauses the calling thread for up to `ms`, or until another calls `wake`
+/// for it. A `wake` that came first is not lost: this returns at once.
+pub fn pause(ms: u64) {
     reschedule(|s, now| {
         let Some(id) = s.manager.running() else {
             return;
         };
-        s.charge(now, true);
-        let until = now.saturating_add(ms.saturating_mul(1000));
-        // There are as many places as threads, so one is always free.
-        let place = s.sleeping.iter_mut().find(|p| p.is_none());
-        if let Some(place) = place
-            && s.manager.suspend(id).is_ok()
+        if let Some(w) = s.woken.iter_mut().find(|w| **w == Some(id)) {
+            *w = None;
+            return;
+        }
+        s.sleep(now, ms, true);
+    });
+}
+
+/// Ends a `pause` early, or makes the thread's next one return at once.
+pub fn wake(id: ProcId) {
+    reschedule(|s, now| {
+        let paused = s
+            .sleeping
+            .iter_mut()
+            .find(|p| matches!(p, Some((who, _, true)) if *who == id));
+        if let Some(place) = paused {
+            *place = None;
+            if let Err(e) = s.manager.resume(id, now / 1000) {
+                panic!("cannot wake thread {id}: {e:?}");
+            }
+        } else if !s.woken.contains(&Some(id))
+            && let Some(w) = s.woken.iter_mut().find(|w| w.is_none())
         {
-            *place = Some((id, until));
+            *w = Some(id);
         }
     });
+}
+
+/// The thread on the processor, or `None` for the idle loop.
+pub fn current() -> Option<ProcId> {
+    SCHEDULE.with(|s| s.as_ref()?.manager.running())
 }
 
 /// Called at every timer tick, with interrupts paused.

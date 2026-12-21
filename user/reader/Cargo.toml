@@ -1,0 +1,7 @@
+[package]
+name = "reader"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+minios-user = { path = "../runtime" }

@@ -57,6 +57,7 @@ name = "kernel"
 version = "0.1.0"
 dependencies = [
  "minios-core",
+ "minios-fat",
 ]
 
 [[package]]
@@ -68,6 +69,13 @@ checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
 [[package]]
 name = "minios-core"
 version = "0.1.0"
+
+[[package]]
+name = "minios-fat"
+version = "0.1.0"
+dependencies = [
+ "minios-fat",
+]
 
 [[package]]
 name = "minios-host"

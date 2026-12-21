@@ -13,6 +13,21 @@ pub enum Ticket {
     /// A program this one started, lent `pages` of its memory. Never passed
     /// on: only the starter may wait for it (D77).
     Child { key: usize, pages: usize },
+    /// May answer messages sent to this talking point (D80). Never passed
+    /// on: a point has one server.
+    Serve(u8),
+    /// May send messages to a talking point, each stamped by the kernel
+    /// with `badge`, which only the server chose (D81, D87).
+    Talk { point: u8, badge: u64 },
+    /// May read the memory disk, a block at a time (D84).
+    Disk,
+}
+
+impl Ticket {
+    /// Whether a program may hand it to another (D74) or give it up.
+    fn can_leave(&self) -> bool {
+        !matches!(self, Ticket::Child { .. } | Ticket::Serve(_))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -48,9 +63,27 @@ impl Tickets {
         self.0.get_mut(usize::try_from(number).ok()?)?.take()
     }
 
+    /// Gives up a ticket at the program's request. Children and serve
+    /// tickets stay: the kernel still needs them.
+    pub fn give_up(&mut self, number: u64) -> Option<Ticket> {
+        if !self.get(number)?.can_leave() {
+            return None;
+        }
+        self.remove(number)
+    }
+
+    /// The talking points this program serves.
+    pub fn served(&self) -> impl Iterator<Item = u8> + '_ {
+        self.0.iter().filter_map(|t| match t {
+            Some(Ticket::Serve(point)) => Some(*point),
+            _ => None,
+        })
+    }
+
     /// The tickets a new program gets: those whose numbers are set in
     /// `chosen`, numbered from 0 in the same order (D74). Refused if any
-    /// chosen number is not a ticket this program holds, or is a child (D75).
+    /// chosen number is not a ticket this program holds, or is a child or a
+    /// serve ticket (D75).
     pub fn pass_on(&self, chosen: u64) -> Option<Self> {
         if chosen >> SLOTS != 0 {
             return None;
@@ -62,8 +95,8 @@ impl Tickets {
                 continue;
             }
             match slot {
-                Some(Ticket::Child { .. }) | None => return None,
-                Some(ticket) => *next.next()? = Some(*ticket),
+                Some(ticket) if ticket.can_leave() => *next.next()? = Some(*ticket),
+                _ => return None,
             }
         }
         Some(given)
@@ -115,5 +148,22 @@ mod tests {
         assert_eq!(t.pass_on(1 << child), None, "a child");
         let given = t.pass_on(0b111).unwrap();
         assert_eq!(given.get(3), None);
+    }
+
+    const TALK: Ticket = Ticket::Talk { point: 2, badge: 9 };
+
+    #[test]
+    fn serve_tickets_stay_and_talk_tickets_travel() {
+        let mut t = Tickets::of(&[Ticket::Serve(2), TALK, Ticket::Disk, CHILD]);
+        assert_eq!(t.pass_on(0b1), None, "a point has one server");
+        assert_eq!(t.pass_on(0b110), Some(Tickets::of(&[TALK, Ticket::Disk])));
+        assert_eq!(t.served().collect::<Vec<_>>(), [2]);
+        assert_eq!(t.give_up(0), None, "serve");
+        assert_eq!(t.give_up(3), None, "child");
+        assert_eq!(t.give_up(9), None, "empty");
+        assert_eq!(t.give_up(u64::MAX), None);
+        assert_eq!(t.give_up(1), Some(TALK));
+        assert_eq!(t.get(1), None);
+        assert_eq!(t.give_up(2), Some(Ticket::Disk));
     }
 }

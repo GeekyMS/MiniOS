@@ -1,0 +1,4 @@
+[package]
+name = "minios-user"
+version.workspace = true
+edition.workspace = true

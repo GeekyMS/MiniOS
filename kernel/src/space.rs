@@ -2,6 +2,7 @@
 //! D70). The program sees it through its own page tables; the kernel only
 //! through the window, one page at a time.
 use alloc::vec::Vec;
+use core::ops::Range;
 
 use crate::arch::lock::Lock;
 use crate::arch::memory::{
@@ -9,6 +10,7 @@ use crate::arch::memory::{
     free_program_frame, is_program_memory, with_program_frame,
 };
 use crate::board::rng;
+use crate::elf::Image;
 use crate::frames::{FRAME_SIZE, Frame};
 use crate::layout::{Layout, MAX_EXTRA, program_range};
 use crate::paging::{
@@ -36,11 +38,56 @@ pub enum SpaceError {
 /// Address-space numbers in use. 0 is the kernel's, which maps nothing.
 static NUMBERS: Lock<[bool; 256]> = Lock::new([false; 256]);
 
-/// One part of a program's memory: pages one after the other.
+/// What a program is made of: plain code (the built-in assembly programs),
+/// or a checked program file (D85).
+#[derive(Clone, Copy)]
+pub enum Code<'a> {
+    Flat(&'a [u8]),
+    Elf(Image<'a>),
+}
+
+impl Code<'_> {
+    fn pages(&self) -> usize {
+        match self {
+            Code::Flat(bytes) => bytes.len().div_ceil(PAGE).max(1),
+            Code::Elf(image) => image.pages,
+        }
+    }
+
+    fn access(&self, page: usize) -> ProgramAccess {
+        match self {
+            Code::Flat(_) => ProgramAccess::Code,
+            Code::Elf(image) => image.access(page),
+        }
+    }
+
+    fn fill(&self, page: usize, base: usize, out: &mut [u8]) {
+        match self {
+            Code::Flat(bytes) => {
+                let chunk = bytes.chunks(PAGE).nth(page).unwrap_or_default();
+                if let Some(to) = out.get_mut(..chunk.len()) {
+                    to.copy_from_slice(chunk);
+                }
+            }
+            Code::Elf(image) => image.fill(page, base, out),
+        }
+    }
+
+    /// Where it starts running, from its first byte.
+    pub fn entry(&self) -> usize {
+        match self {
+            Code::Flat(_) => 0,
+            Code::Elf(image) => image.entry,
+        }
+    }
+}
+
+/// One part of a program's memory: pages one after the other, each with
+/// its own rules.
 struct Region {
     start: usize,
     access: ProgramAccess,
-    frames: Vec<ProgramFrame>,
+    frames: Vec<(ProgramFrame, ProgramAccess)>,
 }
 
 impl Region {
@@ -56,9 +103,10 @@ impl Region {
         self.start + self.frames.len() * PAGE
     }
 
-    fn page(&mut self, address: usize) -> Option<&mut ProgramFrame> {
+    fn page(&mut self, address: usize) -> Option<(&mut ProgramFrame, ProgramAccess)> {
         let offset = address.checked_sub(self.start)?;
-        self.frames.get_mut(offset / PAGE)
+        let (frame, access) = self.frames.get_mut(offset / PAGE)?;
+        Some((frame, *access))
     }
 }
 
@@ -79,12 +127,12 @@ pub struct Space {
 impl Space {
     /// Memory for a program with this code, at random places, using at most
     /// `limit` bytes including its page tables.
-    pub fn new(code: &[u8], limit: usize) -> Result<Self, SpaceError> {
+    pub fn new(code: &Code, limit: usize) -> Result<Self, SpaceError> {
         let mut random = [0; 6];
         for r in &mut random {
             *r = rng::random().ok_or(SpaceError::NoRandomness)?;
         }
-        let code_pages = code.len().div_ceil(PAGE).max(1);
+        let code_pages = code.pages();
         let layout = Layout::choose(random, code_pages, STACK_PAGES).ok_or(SpaceError::TooBig)?;
         let number = NUMBERS.with(|used| {
             let free = (1..used.len()).find(|&n| !used[n])?;
@@ -106,13 +154,13 @@ impl Space {
         space.charge(1)?;
         let top = allocate_frame().ok_or(SpaceError::NoMemory)?;
         push(&mut space.tables, top)?;
-        for chunk in code.chunks(PAGE) {
-            space.add_page(Part::Code, |bytes| {
-                bytes[..chunk.len()].copy_from_slice(chunk)
-            })?;
+        let base = layout.code;
+        for page in 0..code_pages {
+            let fill = |bytes: &mut [u8; FRAME_SIZE]| code.fill(page, base, bytes);
+            space.add_page(Part::Code, Some(code.access(page)), fill)?;
         }
         for _ in 0..STACK_PAGES {
-            space.add_page(Part::Stack, |_| ())?;
+            space.add_page(Part::Stack, None, |_| ())?;
         }
         if let Err(why) = space.audit() {
             panic!("bad program page tables: {why}");
@@ -167,16 +215,18 @@ impl Space {
             return Err(SpaceError::TooBig);
         }
         for _ in 0..pages {
-            self.add_page(Part::Extra, |_| ())?;
+            self.add_page(Part::Extra, None, |_| ())?;
         }
         Ok(start)
     }
 
-    /// Adds one page at the end of a part, filled in by `fill`. On failure
-    /// nothing changes, except that new tables may stay.
+    /// Adds one page at the end of a part, filled in by `fill`, with the
+    /// part's rules unless `access` says otherwise. On failure nothing
+    /// changes, except that new tables may stay.
     fn add_page(
         &mut self,
         part: Part,
+        access: Option<ProgramAccess>,
         fill: impl FnOnce(&mut [u8; FRAME_SIZE]),
     ) -> Result<(), SpaceError> {
         let address = self.region(part).end();
@@ -196,8 +246,9 @@ impl Space {
             return Err(SpaceError::NoMemory);
         }
         with_program_frame(&mut frame, fill);
-        let entry = program_page(frame.address(), region.access);
-        region.frames.push(frame);
+        let access = access.unwrap_or(region.access);
+        let entry = program_page(frame.address(), access);
+        region.frames.push((frame, access));
         let table = self.table(level_3).ok_or(SpaceError::NoMemory)?;
         if get(table, index(address, 3)) != 0 {
             panic!("program page mapped twice");
@@ -251,21 +302,55 @@ impl Space {
     /// Copies `out.len()` bytes of the program's memory at `address`, or
     /// says that they are not all its memory.
     pub fn read(&mut self, address: u64, out: &mut [u8]) -> Result<(), BadAddress> {
-        let range = program_range(address, out.len() as u64).ok_or(BadAddress)?;
+        self.each_page(address, out.len(), false, |frame, page, done| {
+            let to = out.get_mut(done..done + page.len()).ok_or(BadAddress)?;
+            with_program_frame(frame, |bytes| to.copy_from_slice(&bytes[page]));
+            Ok(())
+        })
+    }
+
+    /// Copies `bytes` into the program's memory at `address`, only where the
+    /// program could write itself: never into its code or constants, so the
+    /// kernel cannot be used to get round those rules.
+    pub fn write(&mut self, address: u64, bytes: &[u8]) -> Result<(), BadAddress> {
+        // Checked in full first, so a refused write changes nothing.
+        self.check_write(address, bytes.len())?;
+        self.each_page(address, bytes.len(), true, |frame, page, done| {
+            let from = bytes.get(done..done + page.len()).ok_or(BadAddress)?;
+            with_program_frame(frame, |to| to[page].copy_from_slice(from));
+            Ok(())
+        })
+    }
+
+    /// Whether the program could write `length` bytes at `address` itself.
+    pub fn check_write(&mut self, address: u64, length: usize) -> Result<(), BadAddress> {
+        self.each_page(address, length, true, |_, _, _| Ok(()))
+    }
+
+    /// Calls `each` with the frame, the bytes within it, and how far along
+    /// it is, for every page `length` bytes at `address` touch.
+    fn each_page(
+        &mut self,
+        address: u64,
+        length: usize,
+        writing: bool,
+        mut each: impl FnMut(&mut ProgramFrame, Range<usize>, usize) -> Result<(), BadAddress>,
+    ) -> Result<(), BadAddress> {
+        let range = program_range(address, length as u64).ok_or(BadAddress)?;
         let mut done = 0;
-        while done < out.len() {
+        while done < length {
             let at = range.start + done;
             let offset = at % PAGE;
-            let length = (PAGE - offset).min(out.len() - done);
-            let frame = [&mut self.code, &mut self.stack, &mut self.extra]
+            let part = (PAGE - offset).min(length - done);
+            let (frame, access) = [&mut self.code, &mut self.stack, &mut self.extra]
                 .into_iter()
                 .find_map(|r| r.page(at))
                 .ok_or(BadAddress)?;
-            let to = out.get_mut(done..done + length).ok_or(BadAddress)?;
-            with_program_frame(frame, |bytes| {
-                to.copy_from_slice(&bytes[offset..offset + length]);
-            });
-            done += length;
+            if writing && access != ProgramAccess::Data {
+                return Err(BadAddress);
+            }
+            each(frame, offset..offset + part, done)?;
+            done += part;
         }
         Ok(())
     }
@@ -309,7 +394,7 @@ impl Drop for Space {
         // The processor may still remember translations for this number.
         memory::forget_address_space(self.number);
         for region in [&mut self.code, &mut self.stack, &mut self.extra] {
-            for frame in core::mem::take(&mut region.frames) {
+            for (frame, _) in core::mem::take(&mut region.frames) {
                 free_program_frame(frame);
             }
         }
