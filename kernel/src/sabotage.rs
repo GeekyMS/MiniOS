@@ -41,7 +41,10 @@ pub fn run() {
         feature = "test-threads",
         feature = "test-thread-panic",
         feature = "test-thread-overflow",
-        feature = "test-release-report"
+        feature = "test-release-report",
+        feature = "test-programs",
+        feature = "test-peek-program",
+        feature = "test-peek-pool"
     )))]
     crate::console::println!("SURVIVED");
 }

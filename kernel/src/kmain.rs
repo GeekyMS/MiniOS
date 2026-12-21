@@ -25,6 +25,17 @@ pub fn kernel_main() -> ! {
     if let Err(why) = arch::memory::audit() {
         panic!("memory rules: {why}");
     }
+    #[cfg(not(feature = "pi4"))]
+    {
+        board::rng::init();
+        println!(
+            "memory: {} MB for the kernel, {} MB for programs, kernel heap {} bytes used",
+            arch::memory::free_bytes() >> 20,
+            arch::memory::program_free_bytes() >> 20,
+            arch::memory::heap_used_bytes()
+        );
+    }
+    #[cfg(feature = "pi4")]
     println!(
         "memory: {} MB free, kernel heap {} bytes used",
         arch::memory::free_bytes() >> 20,
@@ -49,8 +60,14 @@ fn run() -> ! {
     arch::qemu::exit(u64::from(!arch::sabotage::registers_survive_interrupts()));
     #[cfg(feature = "test-threads")]
     crate::threadcheck::start();
-    #[cfg(not(feature = "test-threads"))]
-    crate::demo::start();
+    #[cfg(feature = "test-programs")]
+    crate::programcheck::start();
+    // In a thread of its own: the idle loop must not print while threads
+    // run (see `console::print`).
+    #[cfg(not(any(feature = "test-threads", feature = "test-programs")))]
+    if let Err(why) = crate::threads::spawn("demo", 0, |_| crate::demo::start(), 0) {
+        panic!("cannot start the demo: {why:?}");
+    }
     crate::threads::idle()
 }
 

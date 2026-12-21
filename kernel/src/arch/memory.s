@@ -27,9 +27,12 @@ switch_page_tables:
     isb
     br      x2
 2:
-    orr     x3, x3, #(1 << 7)           // low half off until B5
-    msr     tcr_el1, x3
-    msr     ttbr0_el1, xzr
+    // The low half belongs to programs. While the kernel runs it shows an
+    // empty table, with address-space number 0, which no program has (D68).
+    ldr     x4, =__no_program_memory
+    ldr     x5, =KERNEL_BASE
+    sub     x4, x4, x5
+    msr     ttbr0_el1, x4
     // WXN: the processor itself refuses to run any writable memory, even if
     // a table says otherwise.
     mrs     x4, sctlr_el1
@@ -40,3 +43,11 @@ switch_page_tables:
     dsb     nsh
     isb
     ret
+
+// An empty top-level table: no program memory at all. Read-only, so not
+// even a kernel bug can add anything to it.
+.section .rodata
+.balign 4096
+.global __no_program_memory
+__no_program_memory:
+    .skip   4096

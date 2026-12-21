@@ -145,6 +145,12 @@ pub fn count_in_heap(pattern: [u8; 8]) -> usize {
 }
 
 /// Looks at physical memory no matter who owns it.
+/// Reads one byte at a virtual address.
+pub fn read_at(address: usize) -> u8 {
+    // SAFETY: expected to fault. If it does not, it only reads.
+    unsafe { core::ptr::with_exposed_provenance::<u8>(address).read_volatile() }
+}
+
 pub fn peek(physical: usize) -> u8 {
     let address = crate::paging::KERNEL_BASE + physical;
     // SAFETY: tests only pass mapped memory that nobody is writing to.

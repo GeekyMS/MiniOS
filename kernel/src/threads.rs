@@ -1,6 +1,6 @@
 //! Kernel threads. The scheduler core decides who runs; this carries it out.
 use alloc::string::ToString;
-use core::sync::atomic::{AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use minios_core::cfs::{CfsConfig, CfsScheduler};
 use minios_core::executor::{ExecError, ExecExit, ExecHandle, Executor};
@@ -26,6 +26,9 @@ const IDLE: usize = THREADS;
 
 /// The stack pointer of every thread that is not running right now.
 static PAUSED: [AtomicUsize; THREADS + 1] = [const { AtomicUsize::new(0) }; THREADS + 1];
+
+/// Whether the boot code's idle loop has the processor.
+static IDLE_RUNNING: AtomicBool = AtomicBool::new(false);
 
 /// Who is on the processor. Never held while taking `SCHEDULE`.
 static PROCESSOR: Lock<Option<Processor>> = Lock::new(None);
@@ -177,6 +180,7 @@ fn reschedule(change: impl FnOnce(&mut Schedule, u64)) {
         let places = processor(|p| {
             let next = chosen.and_then(|h| p.slots.find(h)).unwrap_or(IDLE);
             let previous = core::mem::replace(&mut p.current, next);
+            IDLE_RUNNING.store(next == IDLE, Ordering::Relaxed);
             (previous != next).then_some((previous, next))
         });
         if let Ok(Some((previous, next))) = places
@@ -199,6 +203,7 @@ fn after_switch() {
 
 pub fn start() -> Result<(), &'static str> {
     let stacks = Stack::take_all().ok_or("already started")?;
+    IDLE_RUNNING.store(true, Ordering::Relaxed);
     let scheduler = CfsScheduler::new(CFS).map_err(|_| "bad scheduler settings")?;
     PROCESSOR.with(|p| {
         *p = Some(Processor {
@@ -328,6 +333,12 @@ pub fn on_tick() {
             s.charge(now, false);
         }
     });
+}
+
+/// Whether the code running now is the idle loop. It only gets the
+/// processor when no thread wants it, so it must never make threads wait.
+pub fn idle_is_running() -> bool {
+    IDLE_RUNNING.load(Ordering::Relaxed)
 }
 
 /// What the boot code does from now on: sleep whenever nobody needs the

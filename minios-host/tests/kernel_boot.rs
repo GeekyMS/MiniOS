@@ -268,6 +268,15 @@ fn the_release_kernel_runs_on_a_pi_3_and_keeps_time() {
 
     assert!(q.output().starts_with("hello from MiniOS\r\n"));
     assert!(q.output().contains("Raspberry Pi 3, privilege level: EL1"));
+    for line in [
+        "[hello] hello from a program",
+        "[hello] it got 8 KB more memory and used it",
+        "program hello ended: exited with code 0",
+        // Release builds do not say where (D52).
+        "program intruder ended: touched kernel memory",
+    ] {
+        assert!(q.output().contains(&format!("\r\n{line}\r\n")), "{line}");
+    }
     // The firmware (here QEMU's) holds the other cores outside the kernel.
     let pcs = q.core_positions();
     assert!(pcs[1..].iter().all(|&pc| pc < 0x8_0000), "{pcs:x?}");
@@ -418,14 +427,132 @@ fn a_crash_in_one_thread_stops_the_machine() {
     assert!((16 << 10..48 << 10).contains(&used), "{used}: {report}");
 }
 
+#[test]
+fn hostile_programs_are_ended_and_the_kernel_carries_on() {
+    let k = Kernel::build("programs", &["--features", "test-programs"]);
+    // Junk in the first program memory, as if left over from another system.
+    let junk = k.image.with_extension("junk");
+    fs::write(&junk, vec![0xaa; 1 << 20]).unwrap();
+    let loader = format!("loader,file={},addr=0x2000000,force-raw=on", junk.display());
+    let mut q = Qemu::boot_with("raspi3b", &k.image, &["-device".into(), loader]);
+    assert_eq!(q.exit_code(), 0, "{}", q.output());
+    let output = q.output();
+    assert_eq!(output.matches("ok  ").count(), 8, "{output}");
+    let crashed = output.split("\r\n").any(|l| l.starts_with("KERNEL"));
+    assert!(!crashed, "{output}");
+
+    // How each program ended, without the debug details.
+    let endings: Vec<(&str, &str)> = output
+        .split("\r\n")
+        .filter_map(|l| l.strip_prefix("program ")?.split_once(" ended: "))
+        .map(|(name, why)| (name, why.split(" (at ").next().unwrap()))
+        .collect();
+    let forbidden = "used a forbidden instruction";
+    let expected = [
+        ("read_kernel", "touched kernel memory"),
+        ("write_kernel", "touched kernel memory"),
+        ("run_kernel", "tried to run kernel code"),
+        ("read_nothing", "touched memory that is not its own"),
+        ("write_code", "wrote to read-only memory"),
+        ("run_data", "tried to run something that is not code"),
+        ("run_stack", "tried to run something that is not code"),
+        ("overflow_stack", "ran off its stack"),
+        ("mask_interrupts", forbidden),
+        ("read_system_register", forbidden),
+        ("change_page_tables", forbidden),
+        ("call_el2", forbidden),
+        ("call_el3", forbidden),
+        ("return_to_kernel", forbidden),
+        ("wait_for_interrupt", forbidden),
+        ("flush_caches", forbidden),
+        ("zero_cache_line", forbidden),
+        ("read_clock", forbidden),
+        ("read_cycle_counter", forbidden),
+        ("use_floating_point", "used floating point"),
+        ("breakpoint", "breakpoint"),
+        ("misaligned_jump", "misaligned code address"),
+        ("bad_requests", "exited with code 0"),
+        ("registers", "exited with code 0"),
+        ("registers_too", "exited with code 0"),
+        ("spoof", "exited with code 0"),
+        ("fuzz", "exited with code 0"),
+    ];
+    for (name, why) in expected {
+        // Two rounds of attacks.
+        let found: Vec<&str> = endings
+            .iter()
+            .filter(|e| e.0 == name)
+            .map(|e| e.1)
+            .collect();
+        assert_eq!(found, [why, why], "{name}");
+    }
+    // 64 pages, less code, stack and page tables: 52, or less if a part
+    // crosses into a second table.
+    let greedy: Vec<&str> = endings
+        .iter()
+        .filter(|e| e.0 == "greedy")
+        .map(|e| e.1)
+        .collect();
+    assert_eq!(greedy.len(), 2);
+    for why in greedy {
+        let pages: u32 = why
+            .strip_prefix("exited with code ")
+            .unwrap()
+            .parse()
+            .unwrap();
+        assert!((50..=52).contains(&pages), "{why}");
+    }
+    assert_eq!(endings.iter().filter(|e| e.0 == "quiet").count(), 8);
+    // Run once, first: found nothing left in its memory.
+    let snoop = endings.iter().filter(|e| e.0 == "snoop");
+    assert_eq!(
+        snoop.collect::<Vec<_>>(),
+        [&("snoop", "exited with code 0")]
+    );
+    let naps = endings
+        .iter()
+        .filter(|e| *e == &("nap", "exited with code 0"));
+    assert_eq!(naps.count(), 64);
+    assert_eq!(
+        endings.len(),
+        2 * (expected.len() + 1) + 8 + 64 + 1,
+        "{output}"
+    );
+
+    // The spoofed lines are tagged, and the control sequence is gone.
+    let lines: Vec<&str> = output.split("\r\n").collect();
+    assert!(!lines.contains(&"KERNEL PANIC: fake"));
+    assert_eq!(
+        lines
+            .iter()
+            .filter(|l| **l == "[spoof] KERNEL PANIC: fake")
+            .count(),
+        2
+    );
+    let fake = "[spoof] ?[2Jprogram spoof ended: exited with code 0";
+    assert_eq!(lines.iter().filter(|l| **l == fake).count(), 2);
+    assert!(!output.contains('\x1b'));
+}
+
+#[test]
+fn the_kernel_cannot_see_program_memory() {
+    check_faults(&[
+        // At the program's own address, as when serving it.
+        ("test-peek-program", "used memory that is not there"),
+        // At the kernel's address for the memory programs get.
+        ("test-peek-pool", "used memory that is not there"),
+    ]);
+}
+
 /// Every use of `unsafe` in the real kernel. Adding one means changing this
 /// list, and first being sure there is no way without it (D59).
 #[test]
 fn no_new_unsafe_has_crept_in() {
     let expected = [
         ("arch/lock.rs", 2),
-        ("arch/mod.rs", 11),
-        ("arch/memory.rs", 9),
+        ("arch/mod.rs", 12),
+        ("arch/memory.rs", 13),
+        ("arch/programs.rs", 2),
         ("arch/timer.rs", 3),
         ("board/mmio.rs", 2),
     ];
@@ -507,7 +634,12 @@ fn other_cores_sent_into_the_kernel_stop_and_do_not_disturb_core_0() {
     let mut q = Qemu::boot("raspi3b", &k.image);
     q.assert_stopped(1..4, &k);
     q.wait_for_output("up 2 s");
-    assert_eq!(q.output().matches("hello").count(), 1, "{}", q.output());
+    assert_eq!(
+        q.output().matches("hello from MiniOS").count(),
+        1,
+        "{}",
+        q.output()
+    );
 }
 
 #[test]
@@ -526,7 +658,7 @@ fn boot_leaves_the_processor_in_the_promised_state() {
     assert!(k.semihosting_calls() > 0, "the release check finds nothing");
     let mut q = Qemu::boot("raspi3b", &k.image);
     assert_eq!(q.exit_code(), 0, "{}", q.output());
-    assert_eq!(q.output().matches("ok  ").count(), 5, "{}", q.output());
+    assert_eq!(q.output().matches("ok  ").count(), 9, "{}", q.output());
 }
 
 #[test]

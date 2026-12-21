@@ -1,15 +1,42 @@
-//! What the kernel does until there are programs: a few threads competing
-//! for the processor, and an echo of whatever is typed.
+//! What the kernel shows when it starts: two programs, a few threads
+//! competing for the processor, and an echo of whatever is typed.
 use minios_core::process::ProcId;
 
+use crate::arch::programs as images;
 use crate::arch::timer::uptime_ms;
 use crate::console::println;
 use crate::interrupts::INPUT;
-use crate::{board, threads};
+use crate::{board, programs, threads};
 
 const SECONDS: u64 = 5;
 
+/// What each demo program may use (D69).
+const PROGRAM_LIMIT: usize = 64 << 10;
+
 pub fn start() {
+    for (name, code) in [("hello", images::hello()), ("intruder", images::intruder())] {
+        let started = programs::start(name, code, PROGRAM_LIMIT);
+        if started.is_err() {
+            panic!("cannot start {name}: {started:?}");
+        }
+    }
+    // A program that has run and is now waiting in a request: the kernel
+    // must not see its memory, even right after serving it.
+    #[cfg(feature = "test-peek-program")]
+    {
+        let Ok(napping) = programs::start("nap", images::nap(), PROGRAM_LIMIT) else {
+            panic!("cannot start nap");
+        };
+        threads::sleep_ms(50);
+        crate::arch::sabotage::read_at(napping.code);
+        println!("SURVIVED");
+    }
+    // The first program memory, which the kernel must not see directly.
+    #[cfg(feature = "test-peek-pool")]
+    {
+        crate::arch::sabotage::peek(crate::arch::memory::PROGRAM_MEMORY);
+        println!("SURVIVED");
+    }
     println!("ready, type something");
     for (name, entry) in [
         ("echo", echo as threads::Entry),

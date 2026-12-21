@@ -1,7 +1,8 @@
 # MiniOS plan: a security-focused OS on the Raspberry Pi
 
 **Status: confirmed by Raza on 2026-12-19 (D40).** Target: finished by
-2027-01-09, not a hard deadline. **B0 to B4 are done** (2026-12-20). Next: B5.
+2027-01-09, not a hard deadline. **B0 to B4 are done** (2026-12-20). **B5a is done** (2026-12-20). Next:
+B5b.
 
 Part 1 (userspace MiniOS: process management, FIFO, Round Robin, CFS, real
 child processes) is complete.
@@ -27,9 +28,10 @@ blocking I/O, SD card writes, HDMI output.
 available, demos also run on the Pi.
 
 
-## B5 decision brief (open, waiting for Raza)
+## B5 decision brief (decided 2026-12-20: D66 to D71)
 
-Nothing here is decided yet. The picks are recommendations.
+Raza took all five picks. Question 3 is to be revisited after B9 with speed
+measurements.
 
 B5 runs the first code the kernel does not trust. Programs run at EL0 and
 have to ask the kernel for everything.

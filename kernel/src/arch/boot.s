@@ -35,6 +35,14 @@ _start:
 
     msr     cpacr_el1, xzr              // floating point trapped (D44)
 
+    // Programs may not read the clock or the performance counters, which
+    // help timing attacks, and get no debug features or leftover values.
+    msr     cntkctl_el1, xzr
+    msr     pmuserenr_el0, xzr
+    msr     mdscr_el1, xzr
+    msr     tpidr_el0, xzr
+    msr     tpidrro_el0, xzr
+
     // Zero everything that is not loaded: variables, stacks and heap.
     adrp    x0, __bss_start
     add     x0, x0, :lo12:__bss_start

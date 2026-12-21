@@ -424,3 +424,71 @@ MiniOS ever uses more cores.
 - An ended thread's stack is wiped once the processor is off it.
 - Printing waits its turn instead of pausing interrupts, because the serial
   port is slow and typed input would be lost. Crash reports do not wait.
+
+# B5: programs
+
+## D66. Programs hold numbered tickets kept by the kernel (Raza)
+A program's permissions are a list the kernel keeps for it. The program only
+holds numbers into its own list, so a stolen or guessed number is useless to
+another program. Built in B5b. **Rejected:** secret codes held by the program,
+which can leak or be guessed.
+
+## D67. A bad request returns an error; touching foreign memory ends the program (Raza)
+Honest programs have bugs too, so a malformed request only gets an error.
+A program that itself reads, writes or runs memory that is not its own is
+ended. A bad address handed to the kernel inside a request is a bad request,
+so it gets an error. **Rejected:** ending the program for any bad request.
+
+## D68. The kernel sees a program's memory only while handling it (Raza)
+The kernel opens one page of one program at a time, for one copy, then closes
+it again. The rest of the time no program memory is in its view. A kernel bug
+can then reach at most the memory of the program being served. This is our
+software stand-in for PAN, which the Pi's processors lack. To be revisited
+after B9 with real speed measurements. **Rejected:** keeping all memory in
+view (one kernel bug exposes every program, and ret2dir-style attacks).
+Supersedes the second point of D60.
+
+## D69. Each program has a memory limit, taken from its starter's share (Raza)
+Everything a program costs counts against it, including its page tables. In
+B5a the kernel starts every program and sets the limit; from B5b a program
+gives part of its own share to the programs it starts. **Rejected:** no
+limit, which lets one program use up all memory.
+
+## D70. Programs load at random addresses from B5 on (Raza)
+Its code, stack and extra memory each land at an unpredictable place.
+**Rejected:** adding it later, which is harder.
+
+## D71. B5 comes in two parts (Raza)
+B5a runs programs safely and attacks them with hostile programs. B5b adds the
+tickets (D66) and lets programs start other programs.
+
+## D72. Program details for B5a (Default)
+- A program runs at EL0 inside its own kernel thread, which serves its
+  requests. Requests (number in x8, answer in x0, negative = refused): exit,
+  write text, give way, sleep, and more memory. An unknown number or a bad
+  argument is refused (D67).
+- Memory is split in two. The kernel's 28 MB is always in its view. The
+  other 480 MB is for programs and is only reachable through a one-page
+  window, opened for one copy and closed again with interrupts paused
+  (D68). While the kernel runs, the program half of the address space shows
+  an empty, read-only table.
+- Each program has its own page tables and one of 255 address-space numbers.
+  Its code, its 16 KB stack (with an unmapped page below) and its extra
+  memory each sit in their own gigabyte, at a random page: about 27 bits of
+  randomness each, from the board's random number generator. If that gives
+  nothing, the program is refused rather than placed predictably.
+- Code is read-only, data is never runnable, and the kernel may run none of
+  it. Every program's tables are checked against these rules when it starts.
+- Everything a program costs counts against its limit: code, stack, extra
+  memory and page tables (D69). Programs get memory a page at a time, at
+  most 256 pages per request and 512 MB in all.
+- Programs start with every register at zero, cannot pause interrupts, read
+  the clock or the performance counters, use floating point, or touch caches
+  and system registers. Doing so ends them.
+- Program text is shown with every line tagged `[name]`, and anything but
+  printable characters replaced, so it cannot pass for the kernel. Until the
+  tickets of B5b, every program may write.
+- Until there is a loader (B7), programs are small assembly programs built
+  into the kernel, kept as data and copied into program memory.
+- A program's end is reported as `program NAME ended: WHY`. Debug builds add
+  where it happened (D52).

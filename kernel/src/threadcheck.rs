@@ -2,7 +2,7 @@
 use alloc::vec;
 use alloc::vec::Vec;
 use core::hint::black_box;
-use core::sync::atomic::{AtomicU32, AtomicUsize, Ordering::Relaxed};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering::Relaxed};
 
 use minios_core::process::ProcId;
 
@@ -37,6 +37,9 @@ fn run(_: usize) {
     // The scheduler's lists keep the biggest size they ever had. Reach that
     // first, so that any growth from here on is a leak.
     let mut failed = u64::from(!too_many());
+    if failed > 0 {
+        println!("FAIL filling every thread slot first");
+    }
     for (name, check) in checks {
         let heap = memory::heap_used_bytes();
         let ok = check();
@@ -193,15 +196,20 @@ fn sleeping() -> bool {
     })
 }
 
+static HOLD: AtomicBool = AtomicBool::new(false);
+
 fn too_many() -> bool {
-    stop_in(300);
+    // WHY: held until released, not for a set time, so that a slow machine
+    // cannot let the first ones end before the last ones start.
+    HOLD.store(true, Relaxed);
     let nap: Entry = |_| {
-        while time_left() {
+        while HOLD.load(Relaxed) {
             sleep_ms(20);
         }
     };
     let ids = start_all(THREADS + 10, nap);
     let full = ids.len() == THREADS - 1 && spawn("extra", 0, nap, 0).is_err();
+    HOLD.store(false, Relaxed);
     wait_for(&ids);
     // And there is room again.
     full && all_good(1, |_| {

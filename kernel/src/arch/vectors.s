@@ -29,8 +29,14 @@ __vectors:
     FATAL 6
     FATAL 7                             // hardware memory error
 
-    FATAL 8                             // from programs: none until B5
-    FATAL 9
+    .balign 128                         // a program asked or failed
+    stp     x0, x1, [sp, #-16]!
+    mov     x1, #0
+    b       __from_program
+    .balign 128                         // a program was interrupted
+    stp     x0, x1, [sp, #-16]!
+    mov     x1, #1
+    b       __from_program
     FATAL 10
     FATAL 11
     FATAL 12

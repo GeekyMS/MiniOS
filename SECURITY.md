@@ -5,10 +5,10 @@ from the start (D31). This file records what we defend against, how, and
 where each defense gets built. Read it before every milestone and update it
 in the same commit as the code.
 
-**Status: B4 done. The kernel protects its own memory and runs threads of its
-own. It runs no programs yet, so the defenses against them are still
-planned.** Nothing here counts as a defense until a
-test attacks it and the attack fails.
+**Status: B5a done. The kernel runs untrusted programs at EL0, each in its
+own memory, and survives a set of hostile ones. Permissions (tickets, D66)
+and programs starting programs come in B5b.** Nothing here counts as a
+defense until a test attacks it and the attack fails.
 
 Hardware facts below were written from general knowledge of the boards.
 Check each one against the ARM and Raspberry Pi documentation in the
@@ -36,32 +36,32 @@ Status: Planned, Partial, Tested, or Gap (known, not defended).
 | # | Attack | Planned defense | Where | Status |
 |---|---|---|---|---|
 | A1 | Buffer overflow, use-after-free, double free in the kernel | Safe Rust; `unsafe` only in small reviewed modules | All | Partial: `unsafe` only where there is no way without it (D59), all in `arch` and `board`, and counted by a test |
-| A2 | Injecting code and running it | No memory is both writable and executable (W^X) | B3, B5 | Tested for the kernel, enforced twice: by the page rules and by the processor (WXN). Programs: B5 |
-| A3 | Tricking the kernel into running user memory | User pages never executable by the kernel (PXN) | B3, B5 | Planned |
-| A4 | Stack overflow into nearby memory | Unmapped guard page under every stack | B3, B4 | Tested for the kernel, including steps larger than the guard page. Programs: B5 |
+| A2 | Injecting code and running it | No memory is both writable and executable (W^X) | B3, B5 | Tested for the kernel and for programs (running written memory, the stack, writing code). Program tables are checked against the rule when each program starts |
+| A3 | Tricking the kernel into running user memory | User pages never executable by the kernel (PXN) | B3, B5 | Tested: program memory is not in the kernel's view at all (D68). PXN is also set on every program page and link (checked on the Mac) |
+| A4 | Stack overflow into nearby memory | Unmapped guard page under every stack | B3, B4, B5 | Tested for the kernel, including steps larger than the guard page, and for programs |
 | A5 | Return/jump-oriented programming (reusing existing code) | Reduced by A1 and address randomization. The Pi 3/4 CPUs have no pointer authentication or branch target checks | B5+ | Planned, partial at best |
-| A6 | Guessing addresses | Random program layout (ASLR), seeded by the hardware random number generator | B5+ | Planned |
-| A7 | Reading leftover data from freed memory | Pages zeroed before they are given to a program | B3 | Tested: wiped when freed, and before first use with junk planted before boot |
+| A6 | Guessing addresses | Random program layout (ASLR), seeded by the hardware random number generator | B5 | Tested: code, stack and extra memory at a random page in their own gigabyte, about 27 bits each (D72). The generator's quality is not checked |
+| A7 | Reading leftover data from freed memory | Pages zeroed before they are given to a program | B3, B5 | Tested for the kernel and for programs: wiped when freed, and before first use with junk planted before boot |
 | A8 | Integer overflow in sizes and addresses | Checked arithmetic on anything untrusted; overflow checks on in release builds | All | Partial: time sums in the core saturate (tested); overflow checks on in release |
 
 ### Attacks from programs on the kernel
 | # | Attack | Planned defense | Where | Status |
 |---|---|---|---|---|
-| B-1 | Bad pointer passed to a syscall | One checked copy-in/copy-out path, using the CPU's unprivileged load/store instructions. These CPUs lack PAN, which would block accidental access in hardware | B5 | Planned |
-| B-2 | Changing an argument after it was checked (TOCTOU) | Copy into the kernel once, then check and use only the copy | B5 | Planned |
-| B-3 | Malformed syscall arguments | Parsed into typed values at the boundary; fuzzed | B5 | Planned |
-| B-4 | Crashing the kernel through a panic | No panic reachable from user input: return errors, kill only the offender | B4, B5 | Partial: crashes and faults stop the machine for good (tested). A refused request can be survived, but code that does not check, including the core, still stops the machine |
-| B-5 | Kernel data leaking out (addresses, registers, padding) | Registers cleared on return to user mode; no kernel addresses shown to programs | B2, B5 | Planned |
+| B-1 | Bad pointer passed to a syscall | One checked copy path. These CPUs lack PAN, so instead the kernel looks the address up in the program's own records and copies through the window, one page at a time (D68) | B5 | Tested: kernel addresses, null, wrap-around, unmapped pages, the stack gap and ranges running off the end are all refused |
+| B-2 | Changing an argument after it was checked (TOCTOU) | Copy into the kernel once, then check and use only the copy | B5 | Done by design, not attacked: text is copied once. A program has one thread and the processor one core, so nothing of it runs during its request |
+| B-3 | Malformed syscall arguments | Parsed into typed values at the boundary; fuzzed | B5 | Tested: decoding checked on the Mac; 20,000 random requests per run, twice |
+| B-4 | Crashing the kernel through a panic | No panic reachable from user input: return errors, kill only the offender | B4, B5 | Tested: 22 kinds of program crash end only that program, twice per run. Kernel crashes still stop the machine (D48). Code that does not check, including the core, still stops the machine |
+| B-5 | Kernel data leaking out (addresses, registers, padding) | Registers cleared on return to user mode; no kernel addresses shown to programs | B2, B5 | Tested: programs start with every register zero, and all registers, flags and the thread pointer survive requests, interrupts and switches to other programs. Programs cannot read the console |
 | B-6 | Races in the kernel | Clear lock ownership, invariant checks; matters more with multicore | B4 | Partial: shared data sits behind a lock that pauses interrupts, tested with competing threads. One core only |
 
 ### Attacks between programs
 | # | Attack | Planned defense | Where | Status |
 |---|---|---|---|---|
-| C1 | Reading or changing another program's memory | Separate page tables per process | B5 | Planned |
+| C1 | Reading or changing another program's memory | Separate page tables per process | B5 | Partial: own page tables and address-space number per program, all its pages checked to be its own at start. No test has one program aim at another's address yet |
 | C2 | Gaining privileges | Capabilities (D32): no access that was not handed over | B5 | Planned |
 | C3 | Confused deputy (tricking a privileged program into misusing its access) | Capabilities (D32): the request carries its own access | B5, B7 | Planned |
 | C4 | Child processes inheriting too much | `spawn` lists exactly what the child gets (D34) | B5 | Planned |
-| C5 | Using up CPU, memory or process slots | Preemption, plus per-process limits | B4, B5 | Partial: thread count and name length capped; no thread can keep the processor or run without being charged (tested). Memory per process: B5 |
+| C5 | Using up CPU, memory or process slots | Preemption, plus per-process limits | B4, B5 | Partial: thread count and name length capped; no thread or program can keep the processor or run without being charged (tested). Memory limit per program, page tables included (tested). Not limited: how much a program prints |
 
 ### Files, programs and supply chain
 | # | Attack | Planned defense | Where | Status |
@@ -78,7 +78,7 @@ Status: Planned, Partial, Tested, or Gap (known, not defended).
 | E1 | Spectre-type CPU leaks | The Pi 4's CPU is affected by several variants; the Pi 3B's simpler CPU is reported not to be. Mitigations to be studied | B5+ | Gap for now |
 | E2 | Swapping or editing the SD card | Needs signed boot, planned for later (D35). The Pi 4 offers it; the Pi 3B has no equivalent we can rely on | Later | Gap |
 | E3 | Stealing the SD card to read its data | Encrypted storage | Later | Gap |
-| E4a | A program using the GPU or a DMA device to reach memory it was not given | Every route closed to programs (D38, below) | B3, B5 | Partial: the kernel maps only the device pages it uses, and touching the DMA controller faults (tested). The GPU mailbox shares a page with the interrupt controller, so the kernel itself could reach it. Programs: B5 |
+| E4a | A program using the GPU or a DMA device to reach memory it was not given | Every route closed to programs (D38, below) | B3, B5 | Partial: the kernel maps only the device pages it uses, and touching the DMA controller faults (tested). Programs get no device pages at all: their tables are checked to hold only program memory. The GPU mailbox shares a page with the interrupt controller, so the kernel itself could reach it |
 | E4b | The GPU firmware itself being malicious or buggy | Cannot be prevented on the Pi. Smallest firmware, replaced only through signed boot on a Pi 4 | Later | Gap on the Pi, reduced only |
 | E5 | Physical attacks (bus probing, fault injection, power analysis) | Proposed out of scope | - | Gap |
 
@@ -121,7 +121,7 @@ removed.
 | Changing the kernel's code or constants | Read-only |
 | Running data as code | Not runnable, enforced twice |
 | Stack overflow, or running off the heap | Unmapped gap next to each, reported as such |
-| Using a null or leftover low address | The whole low half is switched off until programs need it |
+| Using a null or leftover low address | While the kernel runs, the low half shows an empty, read-only table |
 | Reaching devices the kernel does not use | Not mapped |
 | Finding secrets in reused memory | Wiped when freed |
 | Asking for more memory than exists | Refused |
@@ -129,7 +129,8 @@ removed.
 Known gaps:
 - For a moment during boot, before the real rules are on, the first 4 MB is
   writable and runnable. Nothing from outside has been read at that point.
-- The kernel can reach all free memory at a predictable address (D60).
+- ~~The kernel can reach all free memory at a predictable address (D60).~~
+  Fixed in B5a: it sees only its own 28 MB (D68).
 - Writing past one heap allocation into the next is not detected.
 - Data copied to the stack or registers is not wiped.
 
@@ -151,7 +152,55 @@ removed.
 Starting too many threads is also refused (tested, not by removing it).
 
 Known gap: kernel threads share all kernel memory and trust each other. That
-is why programs will not be kernel threads but run at EL0 (B5).
+is why programs are not kernel threads but run at EL0 (B5).
+
+## Programs (B5a)
+
+Each was attacked by a hostile program, in two rounds per run, and the test
+was seen to fail with the defense removed (see `EXPERIMENTS.md`).
+
+| Attack | Defense |
+|---|---|
+| Reading, writing or running kernel memory | Not open to programs. The program is ended |
+| Using memory it was not given, including null | Not mapped. Ended |
+| Changing its own code, running its data or stack | Code read-only, data never runnable. Ended |
+| Running off its stack | Unmapped page below it. Ended |
+| Pausing interrupts to keep the processor | Forbidden instruction. Ended; the timer takes the processor anyway |
+| Reading system registers, changing page tables, calling EL2 or EL3, returning to the kernel, waiting for interrupts, cache instructions | Forbidden. Ended |
+| Reading the clock or cycle counter for timing attacks | Switched off for programs. Ended |
+| Floating point, breakpoints, misaligned jumps | Ended |
+| Bad requests and bad addresses in requests | Refused with an error, and the program goes on (D67) |
+| 20,000 random requests | All survived |
+| Kernel values left in registers | Every register set from the program's own saved values |
+| Taking all memory | Limit per program, page tables included (D69) |
+| Finding old data in new memory | Wiped before first use and when freed |
+| Predicting where things are | Random places (D70) |
+| Passing for the kernel, or sending control codes to the terminal | Every line tagged with the program's name; control codes replaced |
+| A kernel bug reading program memory | Not in the kernel's view: only one page at a time, through the window (D68) |
+| A program that never stops | Shares the processor like any thread; the kernel kept running |
+
+Known gaps:
+- **Not checked in QEMU:** that the processor forgets a finished program's
+  translations before its address-space number is reused. QEMU does not
+  keep stale translations the way real hardware can, so removing that step
+  went unnoticed (see `EXPERIMENTS.md`). It needs real hardware to test.
+- Every program may print, as much as it likes, until the tickets of B5b.
+- A program can still time things by counting its own loop.
+- Debug builds show where a program failed, including its addresses. Release
+  builds do not (D52).
+- If a request for memory fails halfway, the pages already added stay with
+  the program and count against its limit.
+- The kernel memory a program costs outside its pages (about 500 bytes of
+  records, and a thread stack that stays with its slot) is not counted
+  against its limit.
+- Programs cannot use floating point yet.
+- Spectre-type leaks (E1) are not addressed; programs run on the Pi 3 only,
+  whose processor is reported not to be affected.
+- None of this has run on a real Pi yet.
+
+Found and fixed while testing: the idle loop could hold the printing flag
+while threads waited for it, freezing the machine (see `EXPERIMENTS.md`). A
+program could not cause it on purpose, but it was a way to stop everything.
 
 ## The GPU and DMA path (D38)
 

@@ -1,0 +1,337 @@
+//! A program's memory: its page tables, its pages and its limit (D68 to
+//! D70). The program sees it through its own page tables; the kernel only
+//! through the window, one page at a time.
+use alloc::vec::Vec;
+
+use crate::arch::lock::Lock;
+use crate::arch::memory::{
+    self, ProgramFrame, allocate_frame, allocate_program_frame, contents, free_frame,
+    free_program_frame, is_program_memory, with_program_frame,
+};
+use crate::board::rng;
+use crate::frames::{FRAME_SIZE, Frame};
+use crate::layout::{Layout, MAX_EXTRA, program_range};
+use crate::paging::{
+    PAGE, ProgramAccess, check_program_page, index, link_target, program_link, program_page,
+};
+
+/// Each program's stack.
+const STACK_PAGES: usize = 4;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SpaceError {
+    /// It would go over its memory limit (D69).
+    OverLimit,
+    /// The machine is out of memory.
+    NoMemory,
+    /// Every address-space number is in use.
+    TooManyPrograms,
+    /// No random numbers for its addresses (D70). Refused rather than
+    /// loaded somewhere predictable.
+    NoRandomness,
+    /// The program does not fit in the room it would have.
+    TooBig,
+}
+
+/// Address-space numbers in use. 0 is the kernel's, which maps nothing.
+static NUMBERS: Lock<[bool; 256]> = Lock::new([false; 256]);
+
+/// One part of a program's memory: pages one after the other.
+struct Region {
+    start: usize,
+    access: ProgramAccess,
+    frames: Vec<ProgramFrame>,
+}
+
+impl Region {
+    fn new(start: usize, access: ProgramAccess) -> Self {
+        Self {
+            start,
+            access,
+            frames: Vec::new(),
+        }
+    }
+
+    fn end(&self) -> usize {
+        self.start + self.frames.len() * PAGE
+    }
+
+    fn page(&mut self, address: usize) -> Option<&mut ProgramFrame> {
+        let offset = address.checked_sub(self.start)?;
+        self.frames.get_mut(offset / PAGE)
+    }
+}
+
+pub struct Space {
+    number: u8,
+    /// Table 0 is the top one.
+    tables: Vec<Frame>,
+    code: Region,
+    stack: Region,
+    extra: Region,
+    layout: Layout,
+    limit_pages: usize,
+    used_pages: usize,
+}
+
+impl Space {
+    /// Memory for a program with this code, at random places, using at most
+    /// `limit` bytes including its page tables.
+    pub fn new(code: &[u8], limit: usize) -> Result<Self, SpaceError> {
+        let mut random = [0; 6];
+        for r in &mut random {
+            *r = rng::random().ok_or(SpaceError::NoRandomness)?;
+        }
+        let code_pages = code.len().div_ceil(PAGE).max(1);
+        let layout = Layout::choose(random, code_pages, STACK_PAGES).ok_or(SpaceError::TooBig)?;
+        let number = NUMBERS.with(|used| {
+            let free = (1..used.len()).find(|&n| !used[n])?;
+            used[free] = true;
+            u8::try_from(free).ok()
+        });
+        let mut space = Self {
+            number: number.ok_or(SpaceError::TooManyPrograms)?,
+            tables: Vec::new(),
+            code: Region::new(layout.code, ProgramAccess::Code),
+            stack: Region::new(layout.stack_guard + PAGE, ProgramAccess::Data),
+            extra: Region::new(layout.extra, ProgramAccess::Data),
+            layout,
+            limit_pages: limit / PAGE,
+            used_pages: 0,
+        };
+        // From here on, dropping `space` gives back everything taken so far.
+        space.charge(1)?;
+        let top = allocate_frame().ok_or(SpaceError::NoMemory)?;
+        push(&mut space.tables, top)?;
+        for chunk in code.chunks(PAGE) {
+            space.add_page(Part::Code, |bytes| {
+                bytes[..chunk.len()].copy_from_slice(chunk)
+            })?;
+        }
+        for _ in 0..STACK_PAGES {
+            space.add_page(Part::Stack, |_| ())?;
+        }
+        if let Err(why) = space.audit() {
+            panic!("bad program page tables: {why}");
+        }
+        Ok(space)
+    }
+
+    pub fn layout(&self) -> &Layout {
+        &self.layout
+    }
+
+    /// What the processor needs to switch to this memory.
+    pub fn register(&self) -> u64 {
+        let top = self.tables.first().map_or(0, Frame::address);
+        (u64::from(self.number) << 48) | top as u64
+    }
+
+    pub fn is_stack_guard(&self, address: u64) -> bool {
+        (self.layout.stack_guard..self.layout.stack_guard + PAGE).contains(&(address as usize))
+    }
+
+    fn charge(&mut self, pages: usize) -> Result<(), SpaceError> {
+        let used = self.used_pages.saturating_add(pages);
+        if used > self.limit_pages {
+            return Err(SpaceError::OverLimit);
+        }
+        self.used_pages = used;
+        Ok(())
+    }
+
+    /// Adds `pages` pages of extra memory and returns where they start. If
+    /// it fails halfway, what was added stays and counts.
+    pub fn grow(&mut self, pages: usize) -> Result<usize, SpaceError> {
+        let start = self.extra.end();
+        let room = (self.layout.extra + MAX_EXTRA - start) / PAGE;
+        if pages > room {
+            return Err(SpaceError::TooBig);
+        }
+        for _ in 0..pages {
+            self.add_page(Part::Extra, |_| ())?;
+        }
+        Ok(start)
+    }
+
+    /// Adds one page at the end of a part, filled in by `fill`. On failure
+    /// nothing changes, except that new tables may stay.
+    fn add_page(
+        &mut self,
+        part: Part,
+        fill: impl FnOnce(&mut [u8; FRAME_SIZE]),
+    ) -> Result<(), SpaceError> {
+        let address = self.region(part).end();
+        // The program never runs while the kernel changes its tables, so
+        // the order of these writes does not matter to the processor.
+        let level_2 = self.link(0, index(address, 1))?;
+        let level_3 = self.link(level_2, index(address, 2))?;
+        self.charge(1)?;
+        let Some(mut frame) = allocate_program_frame() else {
+            self.refund();
+            return Err(SpaceError::NoMemory);
+        };
+        let region = self.region(part);
+        if region.frames.try_reserve(1).is_err() {
+            free_program_frame(frame);
+            self.refund();
+            return Err(SpaceError::NoMemory);
+        }
+        with_program_frame(&mut frame, fill);
+        let entry = program_page(frame.address(), region.access);
+        region.frames.push(frame);
+        let table = self.table(level_3).ok_or(SpaceError::NoMemory)?;
+        if get(table, index(address, 3)) != 0 {
+            panic!("program page mapped twice");
+        }
+        set(table, index(address, 3), entry);
+        Ok(())
+    }
+
+    fn region(&mut self, part: Part) -> &mut Region {
+        match part {
+            Part::Code => &mut self.code,
+            Part::Stack => &mut self.stack,
+            Part::Extra => &mut self.extra,
+        }
+    }
+
+    fn refund(&mut self) {
+        self.used_pages = self.used_pages.saturating_sub(1);
+    }
+
+    fn table(&mut self, which: usize) -> Option<&mut [u8; FRAME_SIZE]> {
+        self.tables.get_mut(which).map(contents)
+    }
+
+    /// The table that entry `at` of table `which` links to, made if needed.
+    fn link(&mut self, which: usize, at: usize) -> Result<usize, SpaceError> {
+        let entry = get(self.table(which).ok_or(SpaceError::NoMemory)?, at);
+        if entry != 0 {
+            let target = link_target(entry);
+            return self
+                .tables
+                .iter()
+                .position(|t| Some(t.address()) == target)
+                .ok_or(SpaceError::NoMemory);
+        }
+        self.charge(1)?;
+        let Some(frame) = allocate_frame() else {
+            self.refund();
+            return Err(SpaceError::NoMemory);
+        };
+        let link = program_link(frame.address());
+        if let Err(e) = push(&mut self.tables, frame) {
+            self.refund();
+            return Err(e);
+        }
+        let table = self.table(which).ok_or(SpaceError::NoMemory)?;
+        set(table, at, link);
+        Ok(self.tables.len() - 1)
+    }
+
+    /// Copies `out.len()` bytes of the program's memory at `address`, or
+    /// says that they are not all its memory.
+    pub fn read(&mut self, address: u64, out: &mut [u8]) -> Result<(), BadAddress> {
+        let range = program_range(address, out.len() as u64).ok_or(BadAddress)?;
+        let mut done = 0;
+        while done < out.len() {
+            let at = range.start + done;
+            let offset = at % PAGE;
+            let length = (PAGE - offset).min(out.len() - done);
+            let frame = [&mut self.code, &mut self.stack, &mut self.extra]
+                .into_iter()
+                .find_map(|r| r.page(at))
+                .ok_or(BadAddress)?;
+            let to = out.get_mut(done..done + length).ok_or(BadAddress)?;
+            with_program_frame(frame, |bytes| {
+                to.copy_from_slice(&bytes[offset..offset + length]);
+            });
+            done += length;
+        }
+        Ok(())
+    }
+
+    /// Checks every rule in the tables: only this program's own frames,
+    /// none of them kernel memory, none writable and runnable.
+    pub fn audit(&mut self) -> Result<(), &'static str> {
+        let owned: Vec<usize> = self.tables.iter().map(Frame::address).collect();
+        let mut pages = 0;
+        for which in 0..owned.len() {
+            let Some(table) = self.table(which) else {
+                continue;
+            };
+            for at in 0..FRAME_SIZE / 8 {
+                let entry = get(table, at);
+                if entry == 0 {
+                    continue;
+                }
+                if let Some(target) = link_target(entry) {
+                    if !owned.contains(&target) {
+                        return Err("a link to a table the program does not own");
+                    }
+                    continue;
+                }
+                if !is_program_memory(check_program_page(entry)?) {
+                    return Err("kernel memory in a program's tables");
+                }
+                pages += 1;
+            }
+        }
+        let held = self.code.frames.len() + self.stack.frames.len() + self.extra.frames.len();
+        if pages != held || pages + owned.len() != self.used_pages {
+            return Err("the tables do not match the program's pages");
+        }
+        Ok(())
+    }
+}
+
+impl Drop for Space {
+    fn drop(&mut self) {
+        // The processor may still remember translations for this number.
+        memory::forget_address_space(self.number);
+        for region in [&mut self.code, &mut self.stack, &mut self.extra] {
+            for frame in core::mem::take(&mut region.frames) {
+                free_program_frame(frame);
+            }
+        }
+        for frame in core::mem::take(&mut self.tables) {
+            free_frame(frame);
+        }
+        NUMBERS.with(|used| used[usize::from(self.number)] = false);
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Part {
+    Code,
+    Stack,
+    Extra,
+}
+
+/// The program's memory does not cover the addresses in a request.
+#[derive(Debug)]
+pub struct BadAddress;
+
+fn push(tables: &mut Vec<Frame>, frame: Frame) -> Result<(), SpaceError> {
+    if tables.try_reserve(1).is_err() {
+        free_frame(frame);
+        return Err(SpaceError::NoMemory);
+    }
+    tables.push(frame);
+    Ok(())
+}
+
+fn get(table: &[u8; FRAME_SIZE], at: usize) -> u64 {
+    let mut bytes = [0; 8];
+    if let Some(entry) = table.get(at * 8..at * 8 + 8) {
+        bytes.copy_from_slice(entry);
+    }
+    u64::from_le_bytes(bytes)
+}
+
+fn set(table: &mut [u8; FRAME_SIZE], at: usize, value: u64) {
+    if let Some(entry) = table.get_mut(at * 8..at * 8 + 8) {
+        entry.copy_from_slice(&value.to_le_bytes());
+    }
+}

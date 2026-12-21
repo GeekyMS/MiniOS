@@ -24,6 +24,13 @@ impl Write for Serial {
 // WHY: the port is slow, so others may run while a line goes out. Pausing
 // interrupts instead would lose typed input.
 pub fn print(args: fmt::Arguments) {
+    // WHY: the idle loop gets the processor back only when no thread wants
+    // it. Holding the line while threads wait for it would stop them all.
+    #[cfg(not(feature = "pi4"))]
+    if crate::threads::idle_is_running() {
+        print_now(args);
+        return;
+    }
     while BUSY.swap(true, Ordering::Acquire) {
         #[cfg(not(feature = "pi4"))]
         crate::threads::give_way();

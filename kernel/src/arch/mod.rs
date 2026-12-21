@@ -4,6 +4,8 @@ use core::arch::{asm, global_asm};
 
 pub mod lock;
 pub mod memory;
+#[cfg(not(feature = "pi4"))]
+pub mod programs;
 #[cfg(feature = "qemu-test")]
 pub mod qemu;
 #[cfg(feature = "qemu-test")]
@@ -13,6 +15,7 @@ pub mod timer;
 
 global_asm!(include_str!("boot.s"));
 global_asm!(include_str!("vectors.s"));
+global_asm!(include_str!("user.s"));
 #[cfg(not(feature = "pi4"))]
 global_asm!(include_str!("context.s"));
 
@@ -23,6 +26,104 @@ unsafe extern "C" {
     #[cfg(not(feature = "pi4"))]
     fn begin_thread();
     fn __vectors();
+    #[cfg(not(feature = "pi4"))]
+    fn enter_program(context: *mut Context) -> u64;
+}
+
+/// A program's registers while it is not running. `user.s` depends on this
+/// exact layout.
+#[cfg(not(feature = "pi4"))]
+#[repr(C)]
+pub struct Context {
+    pub x: [u64; 31],
+    sp: u64,
+    pub pc: u64,
+    /// Only its condition flags ever reach the processor.
+    flags: u64,
+    thread_pointer: u64,
+    /// Its page tables and address-space number.
+    memory: u64,
+    /// Why it last stopped, as the processor encodes it.
+    syndrome: u64,
+    /// The memory address involved, if any.
+    pub address: u64,
+}
+
+#[cfg(not(feature = "pi4"))]
+pub enum Stopped {
+    /// It made a request: the number is in x8.
+    Request,
+    /// It did something it may not do. Says what.
+    Fault(&'static str),
+    /// An interrupt, which has been handled. It can simply continue.
+    Interrupted,
+}
+
+#[cfg(not(feature = "pi4"))]
+impl Context {
+    /// A program about to start: every register zero, so nothing from the
+    /// kernel or an earlier program is left in them.
+    pub fn new(pc: usize, sp: usize, memory: u64) -> Self {
+        Self {
+            x: [0; 31],
+            sp: sp as u64,
+            pc: pc as u64,
+            flags: 0,
+            thread_pointer: 0,
+            memory,
+            syndrome: 0,
+            address: 0,
+        }
+    }
+
+    /// Why it stopped, given whether an address is just below its stack.
+    fn stopped(&mut self, stack_guard: impl Fn(u64) -> bool) -> Stopped {
+        let class = (self.syndrome >> 26) & 0x3f;
+        // The processor only sets the address for these. Otherwise it is
+        // left over from someone else's fault.
+        if !matches!(class, 0x20 | 0x22 | 0x24) {
+            self.address = 0;
+        }
+        let kernel = self.address >= crate::paging::KERNEL_BASE as u64;
+        let permission = self.syndrome & 0b11_1100 == 0b00_1100;
+        let writing = self.syndrome & (1 << 6) != 0;
+        Stopped::Fault(match class {
+            0x15 => return Stopped::Request,
+            0x24 if kernel => "touched kernel memory",
+            0x24 if stack_guard(self.address) => "ran off its stack",
+            0x24 if permission && writing => "wrote to read-only memory",
+            0x24 => "touched memory that is not its own",
+            0x20 if kernel => "tried to run kernel code",
+            0x20 if permission => "tried to run something that is not code",
+            0x20 => "ran code at an address that is not there",
+            0x07 => "used floating point",
+            0x00 | 0x01 | 0x18 => "used a forbidden instruction",
+            0x0e => "illegal processor state",
+            0x22 => "misaligned code address",
+            0x26 => "misaligned stack",
+            0x3c => "breakpoint",
+            _ => "unexpected exception",
+        })
+    }
+}
+
+/// Runs a program until it makes a request, fails or is interrupted.
+/// Must be called with interrupts on, so that an interrupt that stops the
+/// program is handled as soon as this returns.
+#[cfg(not(feature = "pi4"))]
+pub fn run_program(context: &mut Context, stack_guard: impl Fn(u64) -> bool) -> Stopped {
+    if daif() & (1 << 7) != 0 {
+        panic!("a program would run with interrupts off");
+    }
+    // SAFETY: `context` is borrowed for the whole call and laid out as
+    // `user.s` expects. The program runs at EL0 under its own page tables,
+    // which `space` built and audited, so it can only reach its own memory.
+    // Necessary: changing privilege level is not possible in Rust.
+    let why = lock::without_interrupts(|| unsafe { enter_program(context) });
+    match why {
+        0 => context.stopped(stack_guard),
+        _ => Stopped::Interrupted,
+    }
 }
 
 /// The processor's state when something went wrong. Filled in by
@@ -181,6 +282,12 @@ read_register!(daif, "daif");
 read_register!(cpacr, "cpacr_el1");
 #[cfg(feature = "test-selfcheck")]
 read_register!(sctlr, "sctlr_el1");
+#[cfg(feature = "test-selfcheck")]
+read_register!(cntkctl, "cntkctl_el1");
+#[cfg(feature = "test-selfcheck")]
+read_register!(pmuserenr, "pmuserenr_el0");
+#[cfg(feature = "test-selfcheck")]
+read_register!(ttbr0, "ttbr0_el1");
 
 /// The privilege level we run at: 1 for the kernel.
 pub fn current_el() -> u64 {

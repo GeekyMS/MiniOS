@@ -17,6 +17,13 @@ const USED: u8 = 3;
 pub struct Frame(usize);
 
 impl Frame {
+    /// A handle to a frame someone else owns. Only for tests that check
+    /// what is in a frame after it was given back.
+    #[cfg(feature = "test-programs")]
+    pub fn forge(address: usize) -> Self {
+        Self(address / FRAME_SIZE)
+    }
+
     /// Its physical address.
     pub fn address(&self) -> usize {
         self.0 * FRAME_SIZE

@@ -266,3 +266,72 @@ Broken on purpose: 10 defenses. Eight were caught at once. Two were not,
 because the tests were too weak, and are caught now: not wiping an ended
 stack (the planted secret was overwritten by accident) and no gap between
 stacks (the overflow ran through a neighbour before it was noticed).
+
+## B5a — programs
+
+**Tests: 175 passing** (86 core, 28 kernel logic on the Mac, 23 that boot the
+kernel, 14 host, 12 simulator-driven, 12 real processes). The full suite
+passed twice after the last change below.
+
+The release kernel's demo:
+
+```
+[hello] hello from a program
+[hello] it got 8 KB more memory and used it
+program hello ended: exited with code 0
+program intruder ended: touched kernel memory
+```
+
+The hostile-program test runs 28 attacking programs, twice, with a program
+that never stops running alongside. Every one ended with the expected
+reason, or got the expected refusals and went on. The longest any kernel
+thread waited for the processor meanwhile was 40 to 69 ms over 8 runs.
+Program and kernel memory came back exactly.
+
+Broken on purpose, 13 defenses:
+
+| Defense removed | Result |
+|---|---|
+| Program memory hidden from the kernel after a program stops | Caught (after the test was fixed, below) |
+| Program memory kept out of the kernel's normal view | Caught |
+| Every register restored for the program | Caught |
+| Bad addresses in requests refused | Caught |
+| Wiping before first use | Caught (after the test was fixed, below) |
+| Wiping when freed | Caught |
+| Memory limit | Caught |
+| Control codes in program text replaced | Caught |
+| Clock switched off for programs | Caught |
+| Cycle counter switched off for programs | Caught |
+| Random addresses | Caught |
+| Code read-only | Caught, by the processor's own rule (WXN) |
+| Forgetting a finished program's translations | **Missed**: QEMU does not keep stale translations. Needs real hardware |
+
+Three of my own mistakes, found this way:
+1. The "hidden memory" test looked before the program had ever run, so it
+   proved nothing. It now looks after the program has run and stopped.
+2. Warming up with 64 programs took the memory that held planted junk, so
+   the snoop test saw only clean memory. Snoop now runs first.
+3. A mutation that left the assembly unbuildable counted as "caught". Each
+   result is now checked for the reason the test failed.
+
+### A freeze found while testing
+
+About 1 boot in 40, the machine froze. The cause: the demo now started
+programs before printing "ready" from the idle loop. If the timer cut that
+line short, the idle loop held the printing flag, and every thread that
+wanted to print waited for it by giving way to another thread. The idle loop
+only gets the processor when no thread wants it, so it never got back.
+
+Fix: the demo runs in its own thread, and the idle loop never waits to
+print. Shown with a line long enough to be cut short almost every time:
+
+| Kernel | Boots that froze |
+|---|---|
+| Old behaviour | 9 of 20 |
+| Fixed | 0 of 20 |
+
+Also fixed: a B4 test filled every thread slot with threads that napped for
+300 ms, which a busy Mac could outlast. They now wait for a signal instead.
+
+Seen once, not investigated: the Part 1 test that a heavier real process gets
+more processor time failed once under load, and passed every other run.

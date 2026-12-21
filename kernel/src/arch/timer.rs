@@ -56,7 +56,10 @@ pub fn on_interrupt() {
     set_deadline(deadline.wrapping_add(passed.wrapping_mul(interval)));
 }
 
-#[cfg_attr(feature = "test-threads", allow(dead_code))]
+#[cfg_attr(
+    any(feature = "test-threads", feature = "test-programs"),
+    allow(dead_code)
+)]
 /// Time since `start`, in steps of `TICK_MS`.
 pub fn uptime_ms() -> u64 {
     TICKS.load(Ordering::Relaxed).saturating_mul(TICK_MS)

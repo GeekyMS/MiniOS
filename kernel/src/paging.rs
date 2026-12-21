@@ -8,6 +8,8 @@ pub const KERNEL_BASE: usize = 0xffff_ff80_0000_0000;
 pub const PAGE: usize = 4096;
 pub const BLOCK: usize = 2 << 20;
 const ENTRIES: usize = 512;
+/// Programs live below this address, the kernel far above it.
+pub const PROGRAM_END: usize = 1 << 39;
 
 const VALID: u64 = 1;
 /// A link to another table, or at the last level a page.
@@ -16,8 +18,12 @@ const FOR_PROGRAMS: u64 = 1 << 6;
 const READ_ONLY: u64 = 1 << 7;
 const SHARED: u64 = 0b11 << 8;
 const ACCESSED: u64 = 1 << 10;
+/// Belongs to one program's address-space number, not to everyone.
+const NOT_GLOBAL: u64 = 1 << 11;
 const NO_KERNEL_RUN: u64 = 1 << 53;
 const NO_PROGRAM_RUN: u64 = 1 << 54;
+/// On a link: nothing below it may run as kernel code.
+const NO_KERNEL_RUN_BELOW: u64 = 1 << 59;
 const ADDRESS: u64 = 0x0000_ffff_ffff_f000;
 /// Which memory type in MAIR_EL1 (set in `boot.s`): 0 normal, 1 device.
 const DEVICE: u64 = 1 << 2;
@@ -152,6 +158,29 @@ impl<const N: usize> Tables<N> {
         Ok(())
     }
 
+    /// Points one page at `physical` as kernel data, or at nothing. Only for
+    /// the page the kernel uses to look into program memory (D68): every
+    /// other rule can only ever be added.
+    pub fn set_window(&self, place: usize, physical: Option<usize>) -> Result<(), MapError> {
+        if !place.is_multiple_of(PAGE) || place >= ENTRIES << 30 {
+            return Err(MapError::BadAddress);
+        }
+        let level_2 = self.descend(0, place >> 30)?;
+        let level_3 = self.descend(level_2, (place >> 21) % ENTRIES)?;
+        let entry = self
+            .entry(level_3, (place >> 12) % ENTRIES)
+            .ok_or(MapError::BadAddress)?;
+        let value = match physical {
+            Some(p) if p.is_multiple_of(PAGE) && p < ENTRIES << 30 => {
+                p as u64 | Access::Data.bits() | TABLE_OR_PAGE
+            }
+            Some(_) => return Err(MapError::BadAddress),
+            None => 0,
+        };
+        entry.store(value, Ordering::Relaxed);
+        Ok(())
+    }
+
     /// Goes through the finished tables and checks that no memory is both
     /// writable and runnable, and that programs can reach none of it.
     pub fn audit(&self) -> Result<(), &'static str> {
@@ -176,6 +205,67 @@ impl<const N: usize> Tables<N> {
 /// Links have no permission bits of their own; memory always does.
 fn is_link(entry: u64) -> bool {
     entry & !ADDRESS == TABLE_OR_PAGE
+}
+
+/// What a program may do with one of its pages. Nothing is both writable
+/// and runnable, and the kernel may never run any of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProgramAccess {
+    Code,
+    Data,
+}
+
+impl ProgramAccess {
+    fn bits(self) -> u64 {
+        let common =
+            VALID | TABLE_OR_PAGE | ACCESSED | SHARED | NOT_GLOBAL | FOR_PROGRAMS | NO_KERNEL_RUN;
+        common
+            | match self {
+                ProgramAccess::Code => READ_ONLY,
+                ProgramAccess::Data => NO_PROGRAM_RUN,
+            }
+    }
+}
+
+/// Which entry of a program table at `level` (1 to 3) covers an address.
+pub fn index(address: usize, level: u32) -> usize {
+    (address >> (12 + 9 * (3 - level.min(3)))) % ENTRIES
+}
+
+/// A program table entry mapping one page.
+pub fn program_page(physical: usize, access: ProgramAccess) -> u64 {
+    (physical as u64 & ADDRESS) | access.bits()
+}
+
+/// A program table entry linking to the next table down.
+pub fn program_link(physical: usize) -> u64 {
+    (physical as u64 & ADDRESS) | TABLE_OR_PAGE | NO_KERNEL_RUN_BELOW
+}
+
+/// Where a program table entry links to, if it is a link.
+pub fn link_target(entry: u64) -> Option<usize> {
+    (entry & !ADDRESS == (TABLE_OR_PAGE | NO_KERNEL_RUN_BELOW))
+        .then_some((entry & ADDRESS) as usize)
+}
+
+/// Checks one page entry of a program's tables, and returns where it points.
+pub fn check_program_page(entry: u64) -> Result<usize, &'static str> {
+    let physical = (entry & ADDRESS) as usize;
+    if entry & !ADDRESS == ProgramAccess::Code.bits()
+        || entry & !ADDRESS == ProgramAccess::Data.bits()
+    {
+        return Ok(physical);
+    }
+    if entry & READ_ONLY == 0 && entry & NO_PROGRAM_RUN == 0 {
+        return Err("program memory that is both writable and runnable");
+    }
+    if entry & NO_KERNEL_RUN == 0 {
+        return Err("program memory the kernel could run");
+    }
+    if entry & NOT_GLOBAL == 0 {
+        return Err("program memory visible in every address space");
+    }
+    Err("program memory with unexpected rules")
 }
 
 #[cfg(test)]
@@ -290,6 +380,75 @@ mod tests {
             t.map(GB, GB + PAGE, Access::Data),
             Err(MapError::OutOfTables)
         );
+    }
+
+    #[test]
+    fn the_window_shows_one_page_at_a_time() {
+        let t = Box::new(Tables::<3>::new());
+        t.set_window(5 * PAGE, None).unwrap();
+        assert_eq!(t.look_up(5 * PAGE), None);
+        t.set_window(5 * PAGE, Some(7 * PAGE)).unwrap();
+        let (at, entry) = t.look_up(5 * PAGE + 3).unwrap();
+        assert_eq!(at, 7 * PAGE + 3);
+        assert_eq!(entry & !ADDRESS, Access::Data.bits() | TABLE_OR_PAGE);
+        t.audit().unwrap();
+        t.set_window(5 * PAGE, Some(8 * PAGE)).unwrap();
+        assert_eq!(t.look_up(5 * PAGE).unwrap().0, 8 * PAGE);
+        t.set_window(5 * PAGE, None).unwrap();
+        assert_eq!(t.look_up(5 * PAGE), None);
+        for bad in [PAGE + 1, 512 * GB] {
+            assert_eq!(t.set_window(bad, None), Err(MapError::BadAddress));
+        }
+        assert_eq!(
+            t.set_window(5 * PAGE, Some(PAGE + 8)),
+            Err(MapError::BadAddress)
+        );
+        // Never over a block of ordinary kernel memory.
+        let t = Box::new(Tables::<3>::new());
+        t.map(0, BLOCK, Access::Code).unwrap();
+        assert_eq!(t.set_window(0, None), Err(MapError::AlreadyMapped));
+    }
+
+    #[test]
+    fn program_pages_are_never_writable_and_runnable() {
+        let code = program_page(3 * PAGE, ProgramAccess::Code);
+        let data = program_page(4 * PAGE, ProgramAccess::Data);
+        assert_eq!(check_program_page(code), Ok(3 * PAGE));
+        assert_eq!(check_program_page(data), Ok(4 * PAGE));
+        // Code: read-only for everyone, runnable only by the program.
+        assert_ne!(code & READ_ONLY, 0);
+        assert_eq!(code & NO_PROGRAM_RUN, 0);
+        // Data: writable, never runnable.
+        assert_eq!(data & READ_ONLY, 0);
+        assert_ne!(data & NO_PROGRAM_RUN, 0);
+        for entry in [code, data] {
+            assert_ne!(entry & FOR_PROGRAMS, 0);
+            assert_ne!(entry & NO_KERNEL_RUN, 0);
+            assert_ne!(entry & NOT_GLOBAL, 0);
+        }
+        for (bad, why) in [
+            (code & !READ_ONLY, "both writable"),
+            (data & !NO_PROGRAM_RUN, "both writable"),
+            (code & !NO_KERNEL_RUN, "kernel could run"),
+            (data & !NOT_GLOBAL, "every address space"),
+            (data & !FOR_PROGRAMS, "unexpected"),
+            (data | DEVICE, "unexpected"),
+            (0, "both writable"),
+        ] {
+            assert!(check_program_page(bad).unwrap_err().contains(why), "{why}");
+        }
+        let link = program_link(9 * PAGE);
+        assert_eq!(link_target(link), Some(9 * PAGE));
+        assert_eq!(link_target(code), None);
+        assert_eq!(link_target(0), None);
+        assert_eq!(link_target(link & !NO_KERNEL_RUN_BELOW), None);
+    }
+
+    #[test]
+    fn program_table_indexes() {
+        let at = (5 << 30) | (7 << 21) | (9 << 12) | 0x123;
+        assert_eq!([index(at, 1), index(at, 2), index(at, 3)], [5, 7, 9]);
+        assert_eq!(index(PROGRAM_END - 1, 1), 511);
     }
 
     #[test]

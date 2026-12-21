@@ -27,6 +27,8 @@ unsafe extern "C" {
     safe static __crash_stack_end: u8;
     safe static __heap_start: u8;
     safe static __heap_end: u8;
+    #[cfg(feature = "test-selfcheck")]
+    safe static __no_program_memory: u8;
 
     fn switch_page_tables(physical: usize);
 }
@@ -34,7 +36,13 @@ unsafe extern "C" {
 const HEAP_SIZE: usize = 1 << 20;
 /// `kernel.ld` guarantees the kernel image ends before this.
 const IMAGE_LIMIT: usize = 2 * BLOCK;
+/// Memory below this is the kernel's and always in its view. Memory above it
+/// is for programs, and the kernel sees it only through the window (D68).
+pub const PROGRAM_MEMORY: usize = 32 << 20;
 const FRAME_COUNT: usize = board::RAM_END / FRAME_SIZE;
+/// The one page through which the kernel looks into program memory.
+#[cfg(not(feature = "pi4"))]
+const WINDOW: usize = 128 << 30;
 
 /// The most threads there can be at once.
 pub const THREADS: usize = minios_core::process_table::DEFAULT_MAX_PROCESSES;
@@ -44,9 +52,14 @@ const STACK_SIZE: usize = 32 << 10;
 /// The lower half of each slot is never mapped, as a guard.
 const STACK_SLOT: usize = 2 * STACK_SIZE;
 
-// 10 for the kernel, 9 for the thread stacks.
-static TABLES: Tables<19> = Tables::new();
+// 10 for the kernel, 9 for the thread stacks, 2 for the window.
+static TABLES: Tables<21> = Tables::new();
 static FRAMES: Frames<FRAME_COUNT> = Frames::new();
+#[cfg(not(feature = "pi4"))]
+static PROGRAM_FRAMES: Frames<FRAME_COUNT> = Frames::new();
+/// Taken while the window is open.
+#[cfg(not(feature = "pi4"))]
+static WINDOW_IN_USE: super::lock::Lock<()> = super::lock::Lock::new(());
 static HEAP: Heap<{ HEAP_SIZE / UNIT }> = Heap::new();
 
 fn physical(symbol: &'static u8) -> usize {
@@ -63,7 +76,9 @@ pub fn init() -> Result<(), MapError> {
     map(&__stack_start, &__stack_end, Access::Data)?;
     map(&__crash_stack_start, &__crash_stack_end, Access::Data)?;
     map(&__heap_start, &__heap_end, Access::Data)?;
-    TABLES.map(IMAGE_LIMIT, board::RAM_END, Access::Data)?;
+    TABLES.map(IMAGE_LIMIT, PROGRAM_MEMORY, Access::Data)?;
+    #[cfg(not(feature = "pi4"))]
+    TABLES.set_window(WINDOW, None)?;
     // Only the devices we use. The rest, such as the DMA controller and the
     // GPU, are out of reach even for the kernel (D38).
     for &page in board::DEVICE_PAGES {
@@ -77,7 +92,9 @@ pub fn init() -> Result<(), MapError> {
     // Necessary: only processor instructions can do this.
     unsafe { switch_page_tables(TABLES.physical()) };
 
-    FRAMES.add(IMAGE_LIMIT, board::RAM_END);
+    FRAMES.add(IMAGE_LIMIT, PROGRAM_MEMORY);
+    #[cfg(not(feature = "pi4"))]
+    PROGRAM_FRAMES.add(PROGRAM_MEMORY, board::RAM_END);
     Ok(())
 }
 
@@ -113,7 +130,7 @@ pub fn allocate_frame() -> Option<Frame> {
     FRAMES.allocate(|f| contents(f).fill(0))
 }
 
-#[cfg_attr(not(feature = "test-memory"), allow(dead_code))]
+#[cfg_attr(feature = "pi4", allow(dead_code))]
 pub fn free_frame(frame: Frame) {
     FRAMES.free(frame, |f| contents(f).fill(0));
 }
@@ -122,8 +139,105 @@ pub fn free_bytes() -> usize {
     FRAMES.free_bytes()
 }
 
+/// One frame of program memory. Unlike a `Frame`, it is not in the kernel's
+/// view, so the kernel can only reach it through `with_program_frame`.
+#[cfg(not(feature = "pi4"))]
+#[derive(Debug)]
+pub struct ProgramFrame(Frame);
+
+#[cfg(not(feature = "pi4"))]
+impl ProgramFrame {
+    pub fn address(&self) -> usize {
+        self.0.address()
+    }
+}
+
+/// Shows one frame of program memory to `work`, and only for as long as it
+/// runs (D68). Interrupts are paused meanwhile, so keep `work` short.
+#[cfg(not(feature = "pi4"))]
+pub fn with_program_frame<T>(
+    frame: &mut ProgramFrame,
+    work: impl FnOnce(&mut [u8; FRAME_SIZE]) -> T,
+) -> T {
+    through_window(&mut frame.0, work)
+}
+
+#[cfg(not(feature = "pi4"))]
+fn through_window<T>(frame: &mut Frame, work: impl FnOnce(&mut [u8; FRAME_SIZE]) -> T) -> T {
+    let place = KERNEL_BASE + WINDOW;
+    // Taking the lock twice stops the kernel, so the window never shows two
+    // frames to code that still holds the first.
+    WINDOW_IN_USE.with(|_| {
+        if TABLES.set_window(WINDOW, Some(frame.address())).is_err() {
+            panic!("the program memory window is broken");
+        }
+        // SAFETY: only makes the new rule visible to the processor.
+        // Necessary: there is no other way to wait for that.
+        unsafe { asm!("dsb ishst", "isb", options(nostack)) };
+        // SAFETY: the window shows exactly this frame until the end of this
+        // closure, `frame` is its only owner and is borrowed for as long,
+        // and any bytes are a valid `u8` array.
+        // Necessary: nothing safe turns an address into memory.
+        let result = work(unsafe { &mut *ptr::with_exposed_provenance_mut(place) });
+        let _ = TABLES.set_window(WINDOW, None);
+        // SAFETY: makes the processor forget the window's old rule.
+        // Necessary: only processor instructions can do this.
+        unsafe {
+            asm!("dsb ishst", "tlbi vaae1, {}", "dsb ish", "isb",
+                 in(reg) (place >> 12) & ((1 << 44) - 1), options(nostack));
+        }
+        result
+    })
+}
+
+/// A frame of program memory, wiped, or `None` if there is none left.
+#[cfg(not(feature = "pi4"))]
+pub fn allocate_program_frame() -> Option<ProgramFrame> {
+    let wipe = |f: &mut Frame| through_window(f, |bytes| bytes.fill(0));
+    PROGRAM_FRAMES.allocate(wipe).map(ProgramFrame)
+}
+
+#[cfg(not(feature = "pi4"))]
+pub fn free_program_frame(frame: ProgramFrame) {
+    PROGRAM_FRAMES.free(frame.0, |f| through_window(f, |bytes| bytes.fill(0)));
+}
+
+#[cfg(not(feature = "pi4"))]
+pub fn program_free_bytes() -> usize {
+    PROGRAM_FRAMES.free_bytes()
+}
+
+/// Whether a physical address is program memory, never the kernel's.
+#[cfg(not(feature = "pi4"))]
+pub fn is_program_memory(physical: usize) -> bool {
+    (PROGRAM_MEMORY..board::RAM_END).contains(&physical)
+}
+
+/// Makes the processor forget everything it remembers about the memory of
+/// one address-space number, before the number is used again.
+#[cfg(not(feature = "pi4"))]
+pub fn forget_address_space(number: u8) {
+    // SAFETY: only removes remembered translations, which are looked up
+    // again from the tables if needed.
+    // Necessary: only processor instructions can do this.
+    unsafe {
+        asm!("dsb ishst", "tlbi aside1, {}", "dsb ish", "isb",
+             in(reg) u64::from(number) << 48, options(nostack));
+    }
+}
+
 pub fn heap_used_bytes() -> usize {
     HEAP.used_bytes()
+}
+
+/// Memory given to thread stacks so far. It stays with them (D65).
+#[cfg(not(feature = "pi4"))]
+static STACK_BYTES: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+
+#[cfg(not(feature = "pi4"))]
+#[cfg_attr(not(feature = "test-programs"), allow(dead_code))]
+pub fn stack_bytes() -> usize {
+    STACK_BYTES.load(Ordering::Relaxed)
 }
 
 /// The stack of one thread slot. Memory is added the first time the slot is
@@ -157,6 +271,7 @@ impl Stack {
         while self.mapped < STACK_SIZE {
             // The frame is never given back, so it has no other use.
             let frame = allocate_frame()?.address();
+            STACK_BYTES.fetch_add(PAGE, Ordering::Relaxed);
             TABLES
                 .map_at(
                     self.bottom() + self.mapped,
@@ -209,4 +324,19 @@ unsafe impl GlobalAlloc for KernelHeap {
 #[cfg(feature = "qemu-test")]
 pub fn heap_area() -> (*const u8, usize) {
     (&raw const __heap_start, HEAP_SIZE)
+}
+
+/// Whether a frame of program memory, in use or not, holds only zeros.
+#[cfg(feature = "test-programs")]
+pub fn program_frame_is_zero(address: usize) -> bool {
+    through_window(&mut Frame::forge(address), |bytes| {
+        bytes.iter().all(|&b| b == 0)
+    })
+}
+
+/// What the kernel's view of program memory should be: the empty table of
+/// `memory.s`, with address-space number 0.
+#[cfg(feature = "test-selfcheck")]
+pub fn no_program_memory() -> u64 {
+    physical(&__no_program_memory) as u64
 }
