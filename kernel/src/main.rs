@@ -85,6 +85,9 @@ mod threadcheck;
 #[cfg(all(target_os = "none", not(feature = "pi4")))]
 #[forbid(unsafe_code)]
 mod threads;
+#[cfg(any(test, all(target_os = "none", not(feature = "pi4"))))]
+#[forbid(unsafe_code)]
+mod tickets;
 
 // Lets `cargo test --workspace` build this crate on the Mac.
 #[cfg(not(target_os = "none"))]

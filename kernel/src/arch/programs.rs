@@ -27,12 +27,7 @@ macro_rules! programs {
     )*};
 }
 
-programs!(
-    #[cfg_attr(feature = "test-programs", allow(dead_code))]
-    hello,
-    #[cfg_attr(feature = "test-programs", allow(dead_code))]
-    intruder,
-);
+programs!(hello, intruder, launcher);
 
 #[cfg(feature = "test-programs")]
 programs!(
@@ -66,6 +61,13 @@ programs!(
     snoop,
     fuzz,
     quiet,
+    no_tickets,
+    parent,
+    child_no_print,
+    child_print,
+    orphan_maker,
+    bomb,
+    recycler,
 );
 
 #[cfg(any(feature = "test-programs", feature = "test-peek-program"))]

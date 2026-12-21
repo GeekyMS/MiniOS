@@ -6,12 +6,12 @@ use alloc::vec::Vec;
 use minios_core::process::ProcId;
 
 use crate::arch::memory::{self, allocate_program_frame, free_program_frame, with_program_frame};
-use crate::arch::programs as images;
 use crate::arch::qemu;
 use crate::arch::timer::now_us;
 use crate::console::println;
 use crate::programs::{self, Started};
 use crate::threads;
+use crate::tickets::Ticket;
 
 const LIMIT: usize = 256 << 10;
 
@@ -28,20 +28,20 @@ fn run(_: usize) {
         failed += u64::from(!ok);
     };
     // First of all, so that it gets the memory that held junk before boot.
-    let snoop = programs::start("snoop", images::snoop(), LIMIT * 2);
+    let snoop = programs::start("snoop", LIMIT * 2, &[]);
     check("the first program starts", snoop.is_ok());
     if let Ok(snoop) = snoop {
         wait_for(&[snoop.id]);
     }
     // Runs all along, never giving the processor up by itself.
-    let spinner = programs::start("spin", images::spin(), LIMIT);
+    let spinner = programs::start("spin", LIMIT, &[]);
     check("a program that never stops starts", spinner.is_ok());
 
     // WHY: the kernel's lists keep their room after a busy moment. More
     // programs at once than any attack round has makes them as big as they
     // will get, so that after this any growth is a leak.
     let naps: Vec<ProcId> = (0..64)
-        .filter_map(|_| programs::start("nap", images::nap(), LIMIT).ok())
+        .filter_map(|_| programs::start("nap", LIMIT, &[]).ok())
         .map(|s| s.id)
         .collect();
     check("64 programs can run at once", naps.len() == 64);
@@ -72,44 +72,57 @@ fn run(_: usize) {
 fn attack() -> (u64, bool) {
     let mut ids = Vec::new();
     let mut all = true;
-    let mut add = |name, code, limit| match programs::start(name, code, limit) {
-        Ok(Started { id, .. }) => ids.push(id),
-        Err(why) => {
-            println!("cannot start {name}: {why:?}");
-            all = false;
+    let start = |name: &str| Ticket::Start(programs::built_in(name).unwrap_or(u8::MAX));
+    let plain = [
+        "read_kernel",
+        "write_kernel",
+        "run_kernel",
+        "read_nothing",
+        "write_code",
+        "run_data",
+        "run_stack",
+        "overflow_stack",
+        "mask_interrupts",
+        "read_system_register",
+        "change_page_tables",
+        "call_el2",
+        "call_el3",
+        "return_to_kernel",
+        "wait_for_interrupt",
+        "flush_caches",
+        "zero_cache_line",
+        "read_clock",
+        "read_cycle_counter",
+        "use_floating_point",
+        "breakpoint",
+        "misaligned_jump",
+        "registers",
+        "registers",
+        "greedy",
+        "fuzz",
+        "no_tickets",
+    ]
+    .map(|name| (name, LIMIT, Vec::new()));
+    let with_tickets = [
+        ("bad_requests", LIMIT, [Ticket::Print].to_vec()),
+        ("spoof", LIMIT, [Ticket::Print].to_vec()),
+        (
+            "parent",
+            LIMIT,
+            [Ticket::Print, start("child_no_print"), start("child_print")].to_vec(),
+        ),
+        ("orphan_maker", LIMIT, [start("spin")].to_vec()),
+        ("bomb", 4 * LIMIT, [start("bomb")].to_vec()),
+        ("recycler", LIMIT, [start("quiet")].to_vec()),
+    ];
+    for (name, limit, tickets) in plain.into_iter().chain(with_tickets) {
+        match programs::start(name, limit, &tickets) {
+            Ok(Started { id, .. }) => ids.push(id),
+            Err(why) => {
+                println!("cannot start {name}: {why:?}");
+                all = false;
+            }
         }
-    };
-    for (name, code) in [
-        ("read_kernel", images::read_kernel()),
-        ("write_kernel", images::write_kernel()),
-        ("run_kernel", images::run_kernel()),
-        ("read_nothing", images::read_nothing()),
-        ("write_code", images::write_code()),
-        ("run_data", images::run_data()),
-        ("run_stack", images::run_stack()),
-        ("overflow_stack", images::overflow_stack()),
-        ("mask_interrupts", images::mask_interrupts()),
-        ("read_system_register", images::read_system_register()),
-        ("change_page_tables", images::change_page_tables()),
-        ("call_el2", images::call_el2()),
-        ("call_el3", images::call_el3()),
-        ("return_to_kernel", images::return_to_kernel()),
-        ("wait_for_interrupt", images::wait_for_interrupt()),
-        ("flush_caches", images::flush_caches()),
-        ("zero_cache_line", images::zero_cache_line()),
-        ("read_clock", images::read_clock()),
-        ("read_cycle_counter", images::read_cycle_counter()),
-        ("use_floating_point", images::use_floating_point()),
-        ("breakpoint", images::breakpoint()),
-        ("misaligned_jump", images::misaligned_jump()),
-        ("bad_requests", images::bad_requests()),
-        ("registers", images::registers()),
-        ("registers_too", images::registers()),
-        ("greedy", images::greedy()),
-        ("spoof", images::spoof()),
-        ("fuzz", images::fuzz()),
-    ] {
-        add(name, code, LIMIT);
     }
     (wait_for(&ids), all)
 }
@@ -137,7 +150,7 @@ fn usage() -> (usize, usize, usize) {
 fn random_places() -> bool {
     let mut seen: Vec<Started> = Vec::new();
     for _ in 0..8 {
-        match programs::start("quiet", images::quiet(), LIMIT) {
+        match programs::start("quiet", LIMIT, &[]) {
             Ok(started) => seen.push(started),
             Err(_) => return false,
         }

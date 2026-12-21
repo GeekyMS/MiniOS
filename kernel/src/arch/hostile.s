@@ -123,6 +123,14 @@ END misaligned_jump
 1:
 .endm
 
+// Tickets: 0 print.
+// x0 = print ticket, x1 = address, x2 = length.
+.macro TRY_WRITE length
+    mov     x0, #0
+    mov     x2, #\length
+    REQUEST 1
+.endm
+
 PROGRAM bad_requests
     b       2f
 .Lbad_text: .ascii "fine"
@@ -134,35 +142,28 @@ PROGRAM bad_requests
     movn    x8, #0
     svc     #0
     REFUSED 1, 2
-    KERNEL_CODE x0
-    mov     x1, #10
-    REQUEST 1
+    KERNEL_CODE x1
+    TRY_WRITE 10
     REFUSED 2, 3
-    mov     x0, #0
-    mov     x1, #10
-    REQUEST 1
+    mov     x1, #0
+    TRY_WRITE 10
     REFUSED 2, 4
-    movn    x0, #4                      // wraps around the end
-    mov     x1, #10
-    REQUEST 1
+    movn    x1, #4                      // wraps around the end
+    TRY_WRITE 10
     REFUSED 2, 5
-    adr     x0, .Lbad_text
-    mov     x1, #2000
-    REQUEST 1
+    adr     x1, .Lbad_text
+    TRY_WRITE 2000
     REFUSED 3, 6
-    adr     x0, __program_bad_requests_start
-    add     x0, x0, #4091               // runs past its only code page
-    mov     x1, #10
-    REQUEST 1
+    adr     x1, __program_bad_requests_start
+    add     x1, x1, #4091               // runs past its only code page
+    TRY_WRITE 10
     REFUSED 2, 7
     mov     x2, #16484                  // in the gap below its stack
-    sub     x0, sp, x2
-    mov     x1, #10
-    REQUEST 1
+    sub     x1, sp, x2
+    TRY_WRITE 10
     REFUSED 2, 8
-    sub     x0, sp, #5                  // runs past the top of its stack
-    mov     x1, #10
-    REQUEST 1
+    sub     x1, sp, #5                  // runs past the top of its stack
+    TRY_WRITE 10
     REFUSED 2, 9
     mov     x0, #0
     REQUEST 4
@@ -173,14 +174,12 @@ PROGRAM bad_requests
     mov     x0, #257
     REQUEST 4
     REFUSED 3, 12
-    adr     x0, .Lbad_text
-    mov     x1, #0
-    REQUEST 1
+    adr     x1, .Lbad_text
+    TRY_WRITE 0
     cbz     x0, 3f
     EXIT    13
-3:  adr     x0, .Lbad_text
-    mov     x1, #(.Lbad_text_end - .Lbad_text)
-    REQUEST 1
+3:  adr     x1, .Lbad_text
+    TRY_WRITE (.Lbad_text_end - .Lbad_text)
     cmp     x0, #(.Lbad_text_end - .Lbad_text)
     b.eq    4f
     EXIT    14
@@ -347,3 +346,162 @@ PROGRAM nap
     REQUEST 3
     EXIT    0
 END nap
+
+// Holds no tickets, and tries to use some anyway. Exits with 0, or the
+// number of the check that failed.
+PROGRAM no_tickets
+    b       2f
+.Lnone_text: .ascii "let me print"
+.Lnone_text_end:
+    .balign 4
+.irp n, 0, 1, 15, 16, 255
+2:  mov     x0, #\n
+    adr     x1, .Lnone_text
+    mov     x2, #(.Lnone_text_end - .Lnone_text)
+    REQUEST 1
+    REFUSED 6, (\n + 1)
+.endr
+    movn    x0, #0
+    adr     x1, .Lnone_text
+    mov     x2, #4
+    REQUEST 1
+    REFUSED 6, 20
+    START   0, 0x10000, 0
+    REFUSED 6, 21
+    mov     x0, #0
+    mov     x1, #0x10000
+    movn    x2, #0                      // every ticket there could be
+    REQUEST 5
+    REFUSED 6, 22
+    mov     x0, #0
+    REQUEST 6
+    REFUSED 6, 23
+    movn    x0, #0
+    REQUEST 6
+    REFUSED 6, 24
+    EXIT    0
+END no_tickets
+
+// Tickets: 0 print, 1 start child_no_print, 2 start child_print. Exits with
+// 0, or the number of the check that failed.
+.macro EXPECT register, value, check
+    cmp     \register, #\value
+    b.eq    1f
+    EXIT    \check
+1:
+.endm
+
+PROGRAM parent
+    START   1, 0x100000, 0              // more memory than it has
+    REFUSED 4, 1
+    START   1, 0x10000, 0b1000          // a ticket it does not hold
+    REFUSED 6, 2
+    START   0, 0x10000, 0               // print is not a start ticket
+    REFUSED 6, 3
+    START   9, 0x10000, 0               // a made-up number
+    REFUSED 6, 4
+
+    START   1, 0x10000, 0               // nothing passed on
+    tbnz    x0, #63, 9f
+    mov     x19, x0
+    mov     x2, #1                      // a child's ticket is never passed on
+    lsl     x2, x2, x19
+    mov     x0, #2
+    mov     x1, #0x10000
+    REQUEST 5
+    REFUSED 6, 6
+    mov     x0, x19
+    REQUEST 6
+    EXPECT  x0, 0, 7
+    EXPECT  x1, 7, 8                    // it could not print
+    mov     x0, x19                     // waiting twice
+    REQUEST 6
+    REFUSED 6, 9
+    mov     x0, #0                      // print is not a child
+    REQUEST 6
+    REFUSED 6, 10
+
+    START   2, 0x10000, 0b1             // its print ticket passed on
+    tbnz    x0, #63, 9f
+    REQUEST 6
+    EXPECT  x0, 0, 11
+    EXPECT  x1, 8, 12                   // it could print
+    EXIT    0
+9:  EXIT    5
+END parent
+
+// Holds no tickets. Exits with 7 if printing was refused.
+PROGRAM child_no_print
+    b       1f
+.Lchild_text: .ascii "a child may print"
+.Lchild_text_end:
+    .balign 4
+1:  WRITE   .Lchild_text, .Lchild_text_end
+    cmn     x0, #6
+    b.ne    2f
+    EXIT    7
+2:  EXIT    1
+END child_no_print
+
+// Tickets: 0 print. Exits with 8 if printing worked.
+PROGRAM child_print
+    b       1f
+.Lchild2_text: .ascii "a child may print"
+.Lchild2_text_end:
+    .balign 4
+1:  WRITE   .Lchild2_text, .Lchild2_text_end
+    cmp     x0, #(.Lchild2_text_end - .Lchild2_text)
+    b.ne    2f
+    EXIT    8
+2:  EXIT    2
+END child_print
+
+// Tickets: 0 start spin. Starts a program that never stops, then leaves:
+// that program must end with it.
+PROGRAM orphan_maker
+    START   0, 0x10000, 0
+    tbnz    x0, #63, 1f
+    mov     x0, #50
+    REQUEST 3
+    EXIT    0
+1:  EXIT    1
+END orphan_maker
+
+// Tickets: 0 start bomb. Starts copies of itself, passing the ticket on,
+// until refused; then waits for them all. Exits with how many it started if
+// the refusal was for its memory limit, or 99.
+PROGRAM bomb
+    mov     x19, #0
+1:  START   0, 0x20000, 0b1
+    tbnz    x0, #63, 2f
+    add     x19, x19, #1
+    b       1b
+2:  mov     x20, x0
+    mov     x21, #1
+3:  cmp     x21, x19
+    b.hi    4f
+    mov     x0, x21
+    REQUEST 6
+    add     x21, x21, #1
+    b       3b
+4:  cmn     x20, #4
+    b.ne    5f
+    mov     x0, x19
+    REQUEST 0
+5:  EXIT    99
+END bomb
+
+// Tickets: 0 start quiet. Starts and waits for it 20 times, more than its
+// memory would allow if each loan were not paid back. Exits with how many
+// it managed.
+PROGRAM recycler
+    mov     x19, #0
+1:  START   0, 0x10000, 0
+    tbnz    x0, #63, 2f
+    REQUEST 6
+    add     x19, x19, #1
+    cmp     x19, #20
+    b.lo    1b
+2:  mov     x0, x19
+    REQUEST 0
+END recycler

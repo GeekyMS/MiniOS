@@ -72,6 +72,8 @@ pub struct Space {
     layout: Layout,
     limit_pages: usize,
     used_pages: usize,
+    /// Lent to programs it started (D69).
+    lent_pages: usize,
 }
 
 impl Space {
@@ -98,6 +100,7 @@ impl Space {
             layout,
             limit_pages: limit / PAGE,
             used_pages: 0,
+            lent_pages: 0,
         };
         // From here on, dropping `space` gives back everything taken so far.
         space.charge(1)?;
@@ -133,11 +136,26 @@ impl Space {
 
     fn charge(&mut self, pages: usize) -> Result<(), SpaceError> {
         let used = self.used_pages.saturating_add(pages);
-        if used > self.limit_pages {
+        if used.saturating_add(self.lent_pages) > self.limit_pages {
             return Err(SpaceError::OverLimit);
         }
         self.used_pages = used;
         Ok(())
+    }
+
+    /// Sets aside part of its limit for a program it starts.
+    pub fn lend(&mut self, pages: usize) -> Result<(), SpaceError> {
+        let lent = self.lent_pages.saturating_add(pages);
+        if lent.saturating_add(self.used_pages) > self.limit_pages {
+            return Err(SpaceError::OverLimit);
+        }
+        self.lent_pages = lent;
+        Ok(())
+    }
+
+    /// Takes back what it lent, once that program has ended.
+    pub fn take_back(&mut self, pages: usize) {
+        self.lent_pages = self.lent_pages.saturating_sub(pages);
     }
 
     /// Adds `pages` pages of extra memory and returns where they start. If

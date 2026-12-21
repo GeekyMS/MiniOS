@@ -492,3 +492,54 @@ tickets (D66) and lets programs start other programs.
   into the kernel, kept as data and copied into program memory.
 - A program's end is reported as `program NAME ended: WHY`. Debug builds add
   where it happened (D52).
+
+## D73. The first tickets: printing, and starting one built-in program (Raza)
+"Print" and "start program X" are the only tickets for now. Memory stays a
+limit (D69). Later milestones add their own, such as files in B6.
+**Rejected:** more kinds now, such as reading the clock.
+
+## D74. Tickets are handed over only when a program is started (Raza)
+The starter lists exactly which of its own tickets the new program gets
+(D34). Nothing is passed on by default, and no program can hold a ticket
+its starter did not have. **Rejected:** passing tickets later, which needs
+programs to talk to each other first.
+
+## D75. A ticket is passed on whole (Raza)
+**Rejected for now:** weaker copies, such as limited printing.
+
+## D76. When a starter ends, everything it started ends too (Raza)
+No program is left running with nobody responsible for it, and borrowed
+memory returns along one chain. **Rejected:** programs that outlive their
+starter.
+
+## D77. A starter can wait for its own programs and learn how they ended (Raza)
+Only for programs it started itself. **Rejected:** starting without any way
+to learn the outcome.
+
+## D78. Programs to start are named by their ticket's number (Raza)
+"Start program X" tickets name the programs built into the kernel. There are
+no names to look up, so nothing to trick. B7 brings real program files.
+**Rejected:** names.
+
+## D79. Ticket details for B5b (Default)
+- A program holds up to 16 tickets, numbered 0 to 15 in the order it got
+  them. The kernel hands the first program its tickets; after that, a
+  program's tickets come only from its starter.
+- Two new requests. **Start** (ticket, memory limit, which tickets to pass
+  on as a bit mask) answers with a new ticket for the started program.
+  **Wait** (that ticket) answers how it ended: 0 and its exit code, 1 if it
+  failed, 2 if it was stopped. Waiting uses the ticket up. Write now names
+  the print ticket it uses.
+- The started program's memory limit is lent out of the starter's own
+  limit, and comes back when the starter waits for it. Until then it counts
+  as used, so a chain of programs can never hold more than the first one was
+  given.
+- Refused, and the program goes on (D67): a ticket it does not hold, a
+  ticket of the wrong kind, passing on a ticket it does not hold or the
+  ticket of a program it started, a limit larger than it has left, or no
+  free slot for the new ticket. New refusals: no such ticket (-6) and no
+  room (-7).
+- When a program ends, the kernel stops everything it started (they end
+  with `its starter ended` at their next turn or within 10 ms of a sleep)
+  and waits for them before freeing its memory. A program that ends without
+  being waited for is cleaned up with its starter.

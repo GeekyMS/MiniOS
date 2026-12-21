@@ -274,6 +274,8 @@ fn the_release_kernel_runs_on_a_pi_3_and_keeps_time() {
         "program hello ended: exited with code 0",
         // Release builds do not say where (D52).
         "program intruder ended: touched kernel memory",
+        "[launcher] the intruder I started was stopped, as it should be",
+        "program launcher ended: exited with code 0",
     ] {
         assert!(q.output().contains(&format!("\r\n{line}\r\n")), "{line}");
     }
@@ -438,6 +440,10 @@ fn hostile_programs_are_ended_and_the_kernel_carries_on() {
     assert_eq!(q.exit_code(), 0, "{}", q.output());
     let output = q.output();
     assert_eq!(output.matches("ok  ").count(), 8, "{output}");
+    // A starter's programs end before it does (D76).
+    let spin_ended = output.find("program spin ended").unwrap();
+    let starter_ended = output.find("program orphan_maker ended").unwrap();
+    assert!(spin_ended < starter_ended, "{output}");
     let crashed = output.split("\r\n").any(|l| l.starts_with("KERNEL"));
     assert!(!crashed, "{output}");
 
@@ -472,20 +478,43 @@ fn hostile_programs_are_ended_and_the_kernel_carries_on() {
         ("breakpoint", "breakpoint"),
         ("misaligned_jump", "misaligned code address"),
         ("bad_requests", "exited with code 0"),
-        ("registers", "exited with code 0"),
-        ("registers_too", "exited with code 0"),
         ("spoof", "exited with code 0"),
         ("fuzz", "exited with code 0"),
+        ("no_tickets", "exited with code 0"),
+        ("parent", "exited with code 0"),
+        // Started by `parent`, without and with its print ticket.
+        ("child_no_print", "exited with code 7"),
+        ("child_print", "exited with code 8"),
+        ("orphan_maker", "exited with code 0"),
+        ("recycler", "exited with code 20"),
     ];
-    for (name, why) in expected {
-        // Two rounds of attacks.
-        let found: Vec<&str> = endings
+    let of = |name: &str| -> Vec<&str> {
+        endings
             .iter()
             .filter(|e| e.0 == name)
             .map(|e| e.1)
-            .collect();
-        assert_eq!(found, [why, why], "{name}");
+            .collect()
+    };
+    for (name, why) in expected {
+        // Two rounds of attacks.
+        assert_eq!(of(name), [why, why], "{name}");
     }
+    assert_eq!(of("registers"), ["exited with code 0"; 4]);
+    // Started by `orphan_maker`, and ended with it. The other copy of `spin`
+    // runs until the end.
+    assert_eq!(of("spin"), ["its starter ended"; 2]);
+    // Each round: the first copy starts seven before its borrowed memory runs
+    // out, and those can start none.
+    let bombs = of("bomb");
+    assert_eq!(bombs.len(), 16, "{bombs:?}");
+    assert_eq!(
+        bombs.iter().filter(|b| **b == "exited with code 7").count(),
+        2
+    );
+    assert_eq!(
+        bombs.iter().filter(|b| **b == "exited with code 0").count(),
+        14
+    );
     // 64 pages, less code, stack and page tables: 52, or less if a part
     // crosses into a second table.
     let greedy: Vec<&str> = endings
@@ -502,7 +531,11 @@ fn hostile_programs_are_ended_and_the_kernel_carries_on() {
             .unwrap();
         assert!((50..=52).contains(&pages), "{why}");
     }
-    assert_eq!(endings.iter().filter(|e| e.0 == "quiet").count(), 8);
+    // 8 started by the kernel, 20 per round by `recycler`.
+    assert_eq!(
+        endings.iter().filter(|e| e.0 == "quiet").count(),
+        8 + 2 * 20
+    );
     // Run once, first: found nothing left in its memory.
     let snoop = endings.iter().filter(|e| e.0 == "snoop");
     assert_eq!(
@@ -515,7 +548,7 @@ fn hostile_programs_are_ended_and_the_kernel_carries_on() {
     assert_eq!(naps.count(), 64);
     assert_eq!(
         endings.len(),
-        2 * (expected.len() + 1) + 8 + 64 + 1,
+        2 * (expected.len() + 1 + 2 + 1 + 8 + 20) + 8 + 64 + 1,
         "{output}"
     );
 

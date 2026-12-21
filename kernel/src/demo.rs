@@ -1,30 +1,33 @@
-//! What the kernel shows when it starts: two programs, a few threads
+//! What the kernel shows when it starts: a program that starts two more, a few threads
 //! competing for the processor, and an echo of whatever is typed.
 use minios_core::process::ProcId;
 
-use crate::arch::programs as images;
 use crate::arch::timer::uptime_ms;
 use crate::console::println;
 use crate::interrupts::INPUT;
+use crate::tickets::Ticket;
 use crate::{board, programs, threads};
 
 const SECONDS: u64 = 5;
 
-/// What each demo program may use (D69).
-const PROGRAM_LIMIT: usize = 64 << 10;
+/// What the demo program may use (D69).
+const PROGRAM_LIMIT: usize = 256 << 10;
 
 pub fn start() {
-    for (name, code) in [("hello", images::hello()), ("intruder", images::intruder())] {
-        let started = programs::start(name, code, PROGRAM_LIMIT);
-        if started.is_err() {
-            panic!("cannot start {name}: {started:?}");
-        }
+    // It starts the other two itself, giving each only what it should have.
+    let tickets = |name| programs::built_in(name).map(Ticket::Start);
+    let (Some(hello), Some(intruder)) = (tickets("hello"), tickets("intruder")) else {
+        panic!("the demo programs are missing");
+    };
+    let started = programs::start("launcher", PROGRAM_LIMIT, &[Ticket::Print, hello, intruder]);
+    if let Err(why) = started {
+        panic!("cannot start the launcher: {why:?}");
     }
     // A program that has run and is now waiting in a request: the kernel
     // must not see its memory, even right after serving it.
     #[cfg(feature = "test-peek-program")]
     {
-        let Ok(napping) = programs::start("nap", images::nap(), PROGRAM_LIMIT) else {
+        let Ok(napping) = programs::start("nap", PROGRAM_LIMIT, &[]) else {
             panic!("cannot start nap");
         };
         threads::sleep_ms(50);

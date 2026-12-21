@@ -1,8 +1,7 @@
 # MiniOS plan: a security-focused OS on the Raspberry Pi
 
 **Status: confirmed by Raza on 2026-12-19 (D40).** Target: finished by
-2027-01-09, not a hard deadline. **B0 to B4 are done** (2026-12-20). **B5a is done** (2026-12-20). Next:
-B5b.
+2027-01-09, not a hard deadline. **B0 to B4 are done** (2026-12-20). **B5a is done** (2026-12-20). **B5b is done** (2026-12-20). Next: B6.
 
 Part 1 (userspace MiniOS: process management, FIFO, Round Robin, CFS, real
 child processes) is complete.
@@ -49,3 +48,15 @@ lets programs start others.
 
 **Done when** a program can make requests, a crashing one ends without
 hurting anything else, and a set of hostile programs fails to break out.
+
+## B5b decision brief (decided 2026-12-20: D73 to D78)
+
+Raza took all six picks: print and start-program tickets only; handed over
+only at start, whole; programs end with their starter; a starter can wait for
+its own programs; programs to start are named by ticket number.
+
+**Done when** a program starts another with only some of its tickets and part
+of its memory, the new one cannot use anything it was not given, everything
+a starter started ends with it and the memory comes back, and hostile
+programs fail with forged tickets, tickets they never had, too much memory,
+and starting without permission.

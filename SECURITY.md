@@ -5,9 +5,10 @@ from the start (D31). This file records what we defend against, how, and
 where each defense gets built. Read it before every milestone and update it
 in the same commit as the code.
 
-**Status: B5a done. The kernel runs untrusted programs at EL0, each in its
-own memory, and survives a set of hostile ones. Permissions (tickets, D66)
-and programs starting programs come in B5b.** Nothing here counts as a
+**Status: B5 done. The kernel runs untrusted programs at EL0, each in its
+own memory, and survives a set of hostile ones. Programs can do only what
+their tickets allow (D66), and start other programs with part of what they
+hold (B5b).** Nothing here counts as a
 defense until a test attacks it and the attack fails.
 
 Hardware facts below were written from general knowledge of the boards.
@@ -58,10 +59,10 @@ Status: Planned, Partial, Tested, or Gap (known, not defended).
 | # | Attack | Planned defense | Where | Status |
 |---|---|---|---|---|
 | C1 | Reading or changing another program's memory | Separate page tables per process | B5 | Partial: own page tables and address-space number per program, all its pages checked to be its own at start. No test has one program aim at another's address yet |
-| C2 | Gaining privileges | Capabilities (D32): no access that was not handed over | B5 | Planned |
-| C3 | Confused deputy (tricking a privileged program into misusing its access) | Capabilities (D32): the request carries its own access | B5, B7 | Planned |
-| C4 | Child processes inheriting too much | `spawn` lists exactly what the child gets (D34) | B5 | Planned |
-| C5 | Using up CPU, memory or process slots | Preemption, plus per-process limits | B4, B5 | Partial: thread count and name length capped; no thread or program can keep the processor or run without being charged (tested). Memory limit per program, page tables included (tested). Not limited: how much a program prints |
+| C2 | Gaining privileges | Capabilities (D32): no access that was not handed over | B5 | Tested: printing and starting need tickets; forged, missing and wrong-kind tickets are refused |
+| C3 | Confused deputy (tricking a privileged program into misusing its access) | Capabilities (D32): the request carries its own access | B5, B7 | Partial: every request names the ticket it uses. No program serves others yet, so there is no deputy to trick |
+| C4 | Child processes inheriting too much | `spawn` lists exactly what the child gets (D34) | B5 | Tested: a started program gets only the tickets chosen and memory lent out of its starter's limit |
+| C5 | Using up CPU, memory or process slots | Preemption, plus per-process limits | B4, B5 | Partial: thread count and name length capped; no thread or program can keep the processor or run without being charged (tested). Memory limit per program, page tables included (tested). Programs started by programs share their first ancestor's limit (tested with a program that keeps starting copies of itself). Not limited: how much a program with the print ticket prints |
 
 ### Files, programs and supply chain
 | # | Attack | Planned defense | Where | Status |
@@ -184,7 +185,6 @@ Known gaps:
   translations before its address-space number is reused. QEMU does not
   keep stale translations the way real hardware can, so removing that step
   went unnoticed (see `EXPERIMENTS.md`). It needs real hardware to test.
-- Every program may print, as much as it likes, until the tickets of B5b.
 - A program can still time things by counting its own loop.
 - Debug builds show where a program failed, including its addresses. Release
   builds do not (D52).
@@ -201,6 +201,33 @@ Known gaps:
 Found and fixed while testing: the idle loop could hold the printing flag
 while threads waited for it, freezing the machine (see `EXPERIMENTS.md`). A
 program could not cause it on purpose, but it was a way to stop everything.
+
+## Tickets (B5b)
+
+Attacked by hostile programs, two rounds per run, and each defense removed
+to see the test fail (see `EXPERIMENTS.md`).
+
+| Attack | Defense |
+|---|---|
+| Printing without the print ticket | Refused (D73) |
+| Making up a ticket number, or using one of the wrong kind | Refused: tickets live in the kernel, and the program only names a slot |
+| Starting a program without a start ticket, or a program it has no ticket for | Refused (D78) |
+| Handing a program more tickets than it holds, or handing over a ticket for a program it started | Refused (D74) |
+| Giving a started program more memory than it has | Refused: the memory is lent out of its own limit (D79) |
+| A program that keeps starting copies of itself | Stops at the first one's limit |
+| Leaving programs running after it ends | Everything it started is stopped first (D76) |
+| Waiting twice, or for a program it did not start | Refused (D77) |
+| Losing memory by starting and waiting many times | Every loan is paid back (tested with 20 in a row) |
+
+Known gaps:
+- Tickets cannot be taken back or handed over once a program runs (D74). A
+  program that should lose a ticket has to be ended.
+- A ticket is all or nothing (D75): the print ticket allows any amount of
+  text, as fast as the processor allows.
+- A program that is stopped because its starter ended gets no warning and
+  no chance to clean up. Nothing it holds needs cleaning up yet.
+- A starter waiting for its programs to end checks every 10 ms, so ending a
+  large tree takes a little while; the processor is shared fairly meanwhile.
 
 ## The GPU and DMA path (D38)
 

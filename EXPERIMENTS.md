@@ -335,3 +335,47 @@ Also fixed: a B4 test filled every thread slot with threads that napped for
 
 Seen once, not investigated: the Part 1 test that a heavier real process gets
 more processor time failed once under load, and passed every other run.
+
+## B5b — tickets
+
+**Tests: 178 passing** (86 core, 31 kernel logic on the Mac, 23 that boot the
+kernel, 14 host, 12 simulator-driven, 12 real processes).
+
+The release kernel's demo: the kernel starts `launcher` with three tickets
+(print, start hello, start intruder). It gives `hello` the print ticket, gives
+`intruder` nothing, and waits for each.
+
+```
+[hello] hello from a program
+[hello] it got 8 KB more memory and used it
+program hello ended: exited with code 0
+program intruder ended: touched kernel memory
+[launcher] the intruder I started was stopped, as it should be
+program launcher ended: exited with code 0
+```
+
+New hostile programs, two rounds each: `no_tickets` (forged and missing
+tickets), `parent` (too much memory, missing and wrong-kind tickets, passing
+on a child's ticket, waiting twice; its children print only if given the
+ticket), `orphan_maker` (ends while its child runs forever), `bomb` (keeps
+starting copies of itself) and `recycler` (starts and waits 20 times on a
+limit that fits 3 at once). Program and kernel memory still came back
+exactly between rounds.
+
+Broken on purpose, 6 defenses, each in its own copy with its own build
+folder:
+
+| Defense removed | Caught by |
+|---|---|
+| Printing needs the print ticket | `no_tickets` printed without one |
+| Starting needs a start ticket | `no_tickets` started a program with a made-up ticket |
+| A child's ticket cannot be passed on | Kernel logic test, and the hostile test |
+| Loans stay within the starter's limit | `bomb` grew without limit; the test ran out of time |
+| Programs end with their starter | `spin` never ended, so neither did `orphan_maker`; the test ran out of time |
+| Waiting pays the loan back | `recycler` managed only 3 |
+
+One of my own mistakes: the first run of these mutations shared one build
+folder between copies. The copies keep their files' old timestamps, so the
+build tool reused the previous copy's broken build, and three results were
+really the third mutation again. Rerun with a build folder per copy (above).
+
