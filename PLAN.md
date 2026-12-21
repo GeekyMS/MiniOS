@@ -60,3 +60,18 @@ of its memory, the new one cannot use anything it was not given, everything
 a starter started ends with it and the memory comes back, and hostile
 programs fail with forged tickets, tickets they never had, too much memory,
 and starting without permission.
+
+## B6 decision brief (decided 2026-12-21: D80 to D86)
+
+Raza took all picks: call and wait; folder tickets with the kernel naming
+the asker; read-only; FAT32 for both disks; a small kernel SD driver
+without DMA, with files moving to the PC's own disk in B9; Rust programs
+loaded by an early strict loader. Built as B6a (talking, file system,
+memory disk) then B6b (SD card).
+
+**Done when** a program given a folder ticket opens and reads a file from
+it, cannot open anything outside it (`..`, made-up tickets, another
+program's open files), the file-system program survives random and
+booby-trapped disks, and a crashed file system gives its askers an error
+instead of hanging them.
+

@@ -543,3 +543,56 @@ no names to look up, so nothing to trick. B7 brings real program files.
   with `its starter ended` at their next turn or within 10 ms of a sleep)
   and waits for them before freeing its memory. A program that ends without
   being waited for is cleaned up with its starter.
+
+## D80. Programs talk by calling and waiting for the reply (Raza)
+The asker sends a small message through the kernel and is paused until the
+answer comes back, as in QNX, seL4 and MINIX 3. The kernel copies each
+message; nothing is shared between the two programs. If the answering
+program ends, everyone waiting on it gets an error instead of hanging.
+**Rejected:** mailboxes (full queues, lost replies, more code), shared
+memory (either side can change data the other is reading).
+
+## D81. File access is by folder tickets, and the kernel names the asker (Raza)
+A program can open only files under a folder it holds a ticket for, as in
+Capsicum, Fuchsia and WASI. There is no path that starts from the top. `..`
+can never climb above the folder held. Each message to the file system
+carries which ticket it came through, stamped by the kernel, so a program
+cannot pass for another. **Rejected:** a ticket for the whole disk (every
+reader reads everything); a ticket per file (too tedious; may come later as
+the shell's way to hand out one file, like a phone's file picker); Unix-style
+users and permissions, where a program gets all its user can reach.
+
+## D82. Files are read-only in B6 (Raza)
+No writing, so no corruption on power loss, no filling the disk, no two
+writers, no deleted data left behind. When writing comes, the plan is a
+read-only, checked system area and a separate writable data area, as macOS
+and Android do. **Rejected for now:** writing to the memory disk; writing
+everywhere.
+
+## D83. FAT32 for both the memory disk and the SD card (Raza)
+One disk reader to harden and attack, tested on the memory disk first, and
+test disks can be made with ordinary tools. **Rejected:** a simpler format
+of our own for the memory disk, which would mean two readers to secure.
+
+## D84. The SD card is read by a small kernel driver, without DMA (Raza)
+The file-system program gets a "read block N" ticket and nothing more. The
+Pi has no memory guard (IOMMU) we can rely on, and the SD controller's DMA
+settings share a register page with everything else, so a program driving
+it could reach all memory (D38). **Later (B9):** on the PC, files move to
+its own disk, and with the IOMMU the driver can leave the kernel.
+**Rejected:** an SD driver as its own program on the Pi; no SD card in B6.
+
+## D85. Programs can be written in Rust, loaded by an early strict loader (Raza)
+B7's ELF loader starts now, for programs built into the kernel only, so
+Rust programs keep random placement (D70). **Rejected:** a fixed address
+until B7 (no random placement for the program that reads untrusted disks);
+the FAT32 reader in the kernel (against D33).
+
+## D86. B6 split, disk reader library, no automatic restart (Default, agreed by Raza)
+- B6a: programs talking, the file-system program, folder tickets, and a
+  memory disk. B6b: the SD card.
+- The FAT32 reader is its own small library with no `unsafe`, tested and
+  attacked with random disks on the Mac, using our own fuzzer (D43).
+- If the file-system program crashes, programs asking it get an error. The
+  kernel does not restart it.
+
