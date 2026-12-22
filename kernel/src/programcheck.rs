@@ -130,7 +130,11 @@ fn attack(disk: Ticket) -> (u64, bool) {
     // A server that misbehaves and crashes, and its one caller.
     let point = talk::new_point().unwrap_or(u8::MAX);
     list.push(("bad_server", LIMIT, [Ticket::Serve(point)].to_vec()));
-    list.push(("stranded", LIMIT, [Ticket::Talk { point, badge: 5 }].to_vec()));
+    list.push((
+        "stranded",
+        LIMIT,
+        [Ticket::Talk { point, badge: 5 }].to_vec(),
+    ));
     for (name, limit, tickets) in list {
         match programs::start(name, limit, &tickets) {
             Ok(Started { id, .. }) => ids.push(id),
