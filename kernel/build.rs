@@ -9,11 +9,18 @@ const PROGRAMS: &[&str] = &[
     "fs",
     "librarian",
     "reader",
+    // The shell and its commands (B7).
+    "shell",
+    "ls",
+    "cat",
+    "ps",
+    "echo",
     // Hostile, for the tests.
     "fs_attacks",
     "bad_server",
     "stranded",
     "block_attacks",
+    "shell_attacks",
 ];
 
 fn main() {
@@ -37,6 +44,8 @@ fn build_programs(user: &Path, out: &Path) {
         "librarian",
         "reader",
         "attacks",
+        "shell",
+        "commands",
     ] {
         println!("cargo:rerun-if-changed={}", user.join(watched).display());
     }

@@ -33,6 +33,15 @@ mod disk;
 #[cfg(all(target_os = "none", not(feature = "pi4")))]
 #[forbid(unsafe_code)]
 mod interrupts;
+#[cfg(all(
+    target_os = "none",
+    not(any(feature = "pi4", feature = "test-threads"))
+))]
+#[forbid(unsafe_code)]
+mod keeper;
+#[cfg(all(target_os = "none", not(feature = "pi4")))]
+#[forbid(unsafe_code)]
+mod keyboard;
 #[cfg(target_os = "none")]
 #[forbid(unsafe_code)]
 mod kmain;

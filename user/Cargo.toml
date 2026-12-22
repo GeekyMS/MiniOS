@@ -1,8 +1,8 @@
 # Programs that run on MiniOS, at EL0 (D85). Built by the kernel's build
-# script and kept inside the kernel until there is a loader for files (B7).
+# script and kept inside the kernel (D96).
 [workspace]
 resolver = "3"
-members = ["runtime", "fs", "librarian", "reader", "attacks"]
+members = ["runtime", "fs", "librarian", "reader", "attacks", "shell", "commands"]
 
 [workspace.package]
 version = "0.1.0"

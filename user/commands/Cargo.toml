@@ -1,0 +1,8 @@
+# The commands the shell starts (B7): each gets only what its line names.
+[package]
+name = "commands"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+minios-user = { path = "../runtime" }

@@ -733,3 +733,17 @@ the machine is useless); stopping the machine (one shell bug takes all down).
   `card:DOCS/NOTE.TXT` and `mem:HELLO.TXT`.
 - Boot tests type commands over QEMU's serial port; a hostile program tries
   to read the keyboard without the ticket.
+- Details picked while building: the kernel tells the shell its commands
+  and what each is given as its text (`ls:folder cat:file ps:programs
+  echo:text`), in the order of its start tickets; test builds add `spin`
+  and `shell_attacks`. Each command may use 128 KB, lent from the shell's
+  1 MB. Programs' own output stays tagged with their name (`[cat] ...`);
+  the shell's prompt, echo and messages go out untagged through its
+  keyboard ticket, with anything but printable text, new line and
+  backspace turned into `?`. Keys typed while a command runs are dropped,
+  except Ctrl-C. `ls card:` hands over the whole disk, as typed. A start
+  of the shell that fails counts as an ending. Seven new requests (start
+  with text, read own text, read keys, show, stop, check, list programs).
+  The files demo moved into the hostile-program tests, and the clock check
+  into the thread tests. In `cargo kernel`, Ctrl-C goes to MiniOS and
+  Ctrl-A then X leaves QEMU.

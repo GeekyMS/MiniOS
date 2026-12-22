@@ -22,12 +22,23 @@ pub enum Ticket {
     /// May read this disk, a block at a time (D84, D89): 0 the memory
     /// disk, 1 the SD card's data section (`disk`).
     Disk(u8),
+    /// May read what is typed, and show text untagged (D94). The kernel
+    /// gives it to the shell alone. Never passed on.
+    // The hostile-test kernel starts no shell.
+    #[cfg_attr(feature = "test-programs", allow(dead_code))]
+    Keyboard,
+    /// May list the programs that are running, without addresses (D97).
+    #[cfg_attr(feature = "test-programs", allow(dead_code))]
+    Programs,
 }
 
 impl Ticket {
     /// Whether a program may hand it to another (D74) or give it up.
     fn can_leave(&self) -> bool {
-        !matches!(self, Ticket::Child { .. } | Ticket::Serve(_))
+        !matches!(
+            self,
+            Ticket::Child { .. } | Ticket::Serve(_) | Ticket::Keyboard
+        )
     }
 }
 
@@ -64,8 +75,8 @@ impl Tickets {
         self.0.get_mut(usize::try_from(number).ok()?)?.take()
     }
 
-    /// Gives up a ticket at the program's request. Children and serve
-    /// tickets stay: the kernel still needs them.
+    /// Gives up a ticket at the program's request. Children, serve and
+    /// keyboard tickets stay: the kernel still needs them.
     pub fn give_up(&mut self, number: u64) -> Option<Ticket> {
         if !self.get(number)?.can_leave() {
             return None;
@@ -83,8 +94,8 @@ impl Tickets {
 
     /// The tickets a new program gets: those whose numbers are set in
     /// `chosen`, numbered from 0 in the same order (D74). Refused if any
-    /// chosen number is not a ticket this program holds, or is a child or a
-    /// serve ticket (D75).
+    /// chosen number is not a ticket this program holds, or is a child, a
+    /// serve or a keyboard ticket (D75, D94).
     pub fn pass_on(&self, chosen: u64) -> Option<Self> {
         if chosen >> SLOTS != 0 {
             return None;
@@ -169,5 +180,18 @@ mod tests {
         assert_eq!(t.give_up(1), Some(TALK));
         assert_eq!(t.get(1), None);
         assert_eq!(t.give_up(2), Some(Ticket::Disk(0)));
+    }
+
+    #[test]
+    fn the_keyboard_stays_and_the_program_list_travels() {
+        let mut t = Tickets::of(&[Ticket::Keyboard, Ticket::Programs, Ticket::Print]);
+        assert_eq!(t.pass_on(0b001), None, "only the shell reads the keyboard");
+        assert_eq!(t.pass_on(0b111), None);
+        assert_eq!(
+            t.pass_on(0b110),
+            Some(Tickets::of(&[Ticket::Programs, Ticket::Print]))
+        );
+        assert_eq!(t.give_up(0), None);
+        assert_eq!(t.give_up(1), Some(Ticket::Programs));
     }
 }

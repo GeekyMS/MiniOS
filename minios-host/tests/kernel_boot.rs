@@ -12,6 +12,8 @@ use std::time::{Duration, Instant};
 
 const TARGET: &str = "aarch64-unknown-none-softfloat";
 const TIMEOUT: Duration = Duration::from_secs(30);
+/// What the shell shows when it waits for a command (B7).
+const PROMPT: &str = "minios> ";
 /// `hlt #0xf000`, the instruction that calls out to QEMU.
 const SEMIHOSTING_CALL: u32 = 0xd45e_0000;
 
@@ -170,15 +172,35 @@ impl Qemu {
     }
 
     fn wait_for_output(&self, text: &str) {
+        self.wait_for_output_after(0, text);
+    }
+
+    /// Waits for `text` past byte `from` of the output. Returns where it
+    /// starts.
+    fn wait_for_output_after(&self, from: usize, text: &str) -> usize {
         let start = Instant::now();
-        while !self.output().contains(text) {
+        loop {
+            let output = self.output();
+            if let Some(at) = output.get(from..).and_then(|o| o.find(text)) {
+                return from + at;
+            }
             assert!(
                 start.elapsed() < TIMEOUT,
                 "no {text:?} in {:?}",
-                self.output()
+                output.get(from..).unwrap_or_default()
             );
             thread::sleep(Duration::from_millis(10));
         }
+    }
+
+    /// Types a line into the shell (D94), waits for `until` and then for
+    /// the prompt after it, and returns what was shown meanwhile.
+    fn command(&self, keyboard: &mut UnixStream, line: &str, until: &str) -> String {
+        let before = self.output().len();
+        keyboard.write_all(format!("{line}\r").as_bytes()).unwrap();
+        let at = self.wait_for_output_after(before, until);
+        let end = self.wait_for_output_after(at, PROMPT);
+        self.output()[before..end].to_string()
     }
 
     /// The address each of the four cores is executing at.
@@ -263,14 +285,10 @@ fn crash_report(features: &str) -> String {
 }
 
 #[test]
-fn the_release_kernel_runs_on_a_pi_3_and_keeps_time() {
+fn the_release_kernel_boots_on_a_pi_3_into_the_shell() {
     let k = Kernel::build("pi3", &["--release"]);
     let mut q = Qemu::boot("raspi3b", &k.image);
-    q.wait_for_output("up 1 s");
-    let start = Instant::now();
-    q.wait_for_output("up 4 s");
-    let took = start.elapsed().as_secs_f64();
-    assert!((2.5..3.5).contains(&took), "3 s took {took} s");
+    q.wait_for_output(PROMPT);
 
     assert!(q.output().starts_with("hello from MiniOS\r\n"));
     assert!(q.output().contains("Raspberry Pi 3, privilege level: EL1"));
@@ -282,19 +300,63 @@ fn the_release_kernel_runs_on_a_pi_3_and_keeps_time() {
         "program intruder ended: touched kernel memory",
         "[launcher] the intruder I started was stopped, as it should be",
         "program launcher ended: exited with code 0",
-        // The file system as a program, and folder tickets (B6).
-        "[librarian] the disk holds: DOCS, SECRET, HELLO.TXT",
-        "[librarian] starting reader with the DOCS folder only",
-        "[reader] this note lives in DOCS, the only folder reader was given",
-        "[reader] ../SECRET/KEY.TXT: refused, cannot climb out",
-        "[reader] SECRET/KEY.TXT: not found from here",
-        "program reader ended: exited with code 0",
-        "program librarian ended: exited with code 0",
         // Booted without a card, which is fine (D89).
         "SD card: not used: no card found",
+        "MiniOS shell. Type help to see the commands.",
     ] {
         assert!(q.output().contains(&format!("\r\n{line}\r\n")), "{line}");
     }
+
+    // Commands typed into the shell, each given only what its line names
+    // (D95).
+    let mut keyboard = q.keyboard();
+    let help = q.command(&mut keyboard, "help", "Ctrl-C stops a command.");
+    for line in [
+        "  ls disk:folder",
+        "  cat disk:file",
+        "  ps ",
+        "  echo text",
+    ] {
+        assert!(help.contains(line), "{help}");
+    }
+    let ls = q.command(&mut keyboard, "ls mem:", "program ls ended");
+    for line in [
+        "[ls] DOCS/",
+        "[ls] SECRET/",
+        "[ls] HELLO.TXT           27 bytes",
+        "program ls ended: exited with code 0",
+    ] {
+        assert!(ls.contains(&format!("\r\n{line}\r\n")), "{line}\n{ls}");
+    }
+    let note = "[cat] this note lives in DOCS, the only folder reader was given";
+    let cat = q.command(&mut keyboard, "cat mem:DOCS/NOTE.TXT", "program cat ended");
+    assert!(cat.contains(&format!("\r\n{note}\r\n")), "{cat}");
+    let ls = q.command(&mut keyboard, "ls mem:DOCS", "program ls ended");
+    assert!(
+        !ls.contains("SECRET") && ls.contains("[ls] NOTE.TXT"),
+        "{ls}"
+    );
+    let echo = q.command(&mut keyboard, "echo hello   there", "program echo ended");
+    assert!(echo.contains("\r\n[echo] hello   there\r\n"), "{echo}");
+    // Without a card, and wrong lines, the shell says why.
+    let none = q.command(&mut keyboard, "ls card:", PROMPT);
+    assert!(none.contains("ls: no such disk here"), "{none}");
+    let folder = q.command(&mut keyboard, "cat mem:DOCS", PROMPT);
+    assert!(
+        folder.contains("cat: that is a folder, not a file"),
+        "{folder}"
+    );
+    let missing = q.command(&mut keyboard, "cat mem:NOPE.TXT", PROMPT);
+    assert!(missing.contains("cat: not found"), "{missing}");
+    let unknown = q.command(&mut keyboard, "rm mem:HELLO.TXT", PROMPT);
+    assert!(unknown.contains("unknown command: rm"), "{unknown}");
+    // The program list: names, no addresses (D97).
+    let ps = q.command(&mut keyboard, "ps", "program ps ended");
+    for name in ["  fs ", "  shell ", "  ps "] {
+        assert!(ps.contains(name), "{name}\n{ps}");
+    }
+    assert!(!ps.contains("0x"), "{ps}");
+
     // The firmware (here QEMU's) holds the other cores outside the kernel.
     let pcs = q.core_positions();
     assert!(pcs[1..].iter().all(|&pc| pc < 0x8_0000), "{pcs:x?}");
@@ -321,48 +383,86 @@ fn the_release_kernel_boots_on_a_pi_4_and_stops() {
 fn typed_keys_echo_but_control_codes_do_not() {
     let k = Kernel::build("typing", &[]);
     let q = Qemu::boot("raspi3b", &k.image);
-    q.wait_for_output("up 5 s"); // the last line it prints by itself
+    q.wait_for_output(PROMPT);
     let before = q.output().len();
     let mut keyboard = q.keyboard();
     // ESC [2J would clear the screen of whoever is watching.
-    keyboard.write_all(b"hello\r\x1b[2J\x00\xff!").unwrap();
-    q.wait_for_output("!");
-    assert_eq!(&q.output()[before..], "hello\r\n?[2J??!");
+    keyboard.write_all(b"hello\x1b[2J\x00\xff!").unwrap();
+    q.wait_for_output_after(before, "!");
+    assert_eq!(&q.output()[before..], "hello!");
+    let said = q.command(&mut keyboard, "", PROMPT);
+    assert!(said.contains("unknown command: hello!"), "{said}");
 }
 
 #[test]
 fn a_flood_of_input_cannot_crash_or_stall_the_kernel() {
     let k = Kernel::build("flood", &[]);
     let q = Qemu::boot("raspi3b", &k.image);
-    q.wait_for_output("ready");
-    let keyboard = q.keyboard();
-    let mut flood = keyboard.try_clone().unwrap();
-    // Every byte value, until the test hangs up.
-    let junk: Vec<u8> = (0..=255).cycle().take(1 << 16).collect();
-    let flooding = thread::spawn(move || {
-        let mut sent = 0;
-        while let Ok(n) = flood.write(&junk) {
-            sent += n;
-        }
-        sent
-    });
-    q.wait_for_output("up 5 s");
+    q.wait_for_output(PROMPT);
+    let mut keyboard = q.keyboard();
+    // Every byte value, 256 KB of it. QEMU takes bytes only as fast as the
+    // kernel reads them, so a stalled kernel fails the write.
+    // WHY: a set amount rather than a set time: with other tests running,
+    // QEMU gets less of the Mac and takes less in the same time.
+    keyboard.set_write_timeout(Some(TIMEOUT)).unwrap();
+    let junk: Vec<u8> = (0..=255).cycle().take(1 << 18).collect();
+    keyboard
+        .write_all(&junk)
+        .expect("the kernel stopped taking input");
+    // Hung up for good: QEMU takes one connection at a time.
     keyboard.shutdown(std::net::Shutdown::Both).unwrap();
-    let sent = flooding.join().unwrap();
-    assert!(sent > 100_000, "only {sent} bytes sent");
 
     let mut keyboard = q.keyboard();
     let start = Instant::now();
-    while !q.output().contains("still alive") {
-        assert!(start.elapsed() < TIMEOUT, "no echo after the flood");
+    while !q.output().contains("[echo] still alive") {
+        assert!(start.elapsed() < TIMEOUT, "no answer after the flood");
         // Retried, because the buffer may still be full the first time.
-        keyboard.write_all(b"\rstill alive\r").unwrap();
-        thread::sleep(Duration::from_millis(50));
+        keyboard.write_all(b"\recho still alive\r").unwrap();
+        thread::sleep(Duration::from_millis(200));
     }
     let output = q.output();
     assert!(!output.contains("KERNEL"), "crashed");
-    let clean = |b: u8| matches!(b, b'\r' | b'\n' | b' '..=b'~');
+    // Backspace only moves the cursor back.
+    let clean = |b: u8| matches!(b, b'\r' | b'\n' | 0x08 | b' '..=b'~');
     assert!(output.bytes().all(clean), "control codes got out");
+}
+
+/// The shell stops a command on Ctrl-C (D98), and a command cannot reach
+/// the keyboard or anything else it was not given (D94 to D97).
+#[test]
+fn ctrl_c_stops_a_command_and_commands_cannot_reach_the_keyboard() {
+    let k = Kernel::build("shell", &["--features", "test-shell"]);
+    let q = Qemu::boot("raspi3b", &k.image);
+    q.wait_for_output(PROMPT);
+    let mut keyboard = q.keyboard();
+    let before = q.output().len();
+    keyboard.write_all(b"spin\r").unwrap();
+    q.wait_for_output_after(before, "spin\r\n");
+    thread::sleep(Duration::from_millis(500));
+    // Keys typed while it runs are not for the next line.
+    keyboard.write_all(b"ps\r").unwrap();
+    thread::sleep(Duration::from_millis(200));
+    assert!(!q.output()[before..].contains("program spin ended"));
+    let stopped = q.command(&mut keyboard, "\x03", "program spin ended");
+    assert!(
+        stopped.contains("^C\r\nprogram spin ended: stopped by its starter\r\n"),
+        "{stopped}"
+    );
+    assert!(!q.output()[before..].contains("program ps ended"));
+
+    let attacks = q.command(
+        &mut keyboard,
+        "shell_attacks hello there",
+        "program shell_attacks ended",
+    );
+    assert!(
+        attacks.contains("program shell_attacks ended: exited with code 0"),
+        "{attacks}"
+    );
+    // Nothing it started is left running.
+    let ps = q.command(&mut keyboard, "ps", "program ps ended");
+    assert!(!ps.contains("spin") && !ps.contains("attacks"), "{ps}");
+    assert!(!q.output().contains("KERNEL"), "{}", q.output());
 }
 
 /// Checks that each misbehaviour gets the report it should.
@@ -424,6 +524,12 @@ fn kernel_memory_is_wiped_refused_and_big_enough() {
 fn threads_share_the_processor_and_keep_out_of_each_others_way() {
     let k = Kernel::build("threads", &["--features", "test-threads"]);
     let mut q = Qemu::boot("raspi3b", &k.image);
+    // The kernel keeps time.
+    q.wait_for_output("up 1 s");
+    let start = Instant::now();
+    q.wait_for_output("up 4 s");
+    let took = start.elapsed().as_secs_f64();
+    assert!((2.5..3.5).contains(&took), "3 s took {took} s");
     assert_eq!(q.exit_code(), 0, "{}", q.output());
     assert_eq!(q.output().matches("ok  ").count(), 9, "{}", q.output());
 }
@@ -445,6 +551,14 @@ fn a_crash_in_one_thread_stops_the_machine() {
     assert!((16 << 10..48 << 10).contains(&used), "{used}: {report}");
 }
 
+fn of_all<'a>(endings: &[(&str, &'a str)], name: &str) -> Vec<&'a str> {
+    endings
+        .iter()
+        .filter(|e| e.0 == name)
+        .map(|e| e.1)
+        .collect()
+}
+
 #[test]
 fn hostile_programs_are_ended_and_the_kernel_carries_on() {
     let k = Kernel::build("programs", &["--features", "test-programs"]);
@@ -459,7 +573,24 @@ fn hostile_programs_are_ended_and_the_kernel_carries_on() {
     let mut q = Qemu::boot_with("raspi3b", &k.image, &extra);
     assert_eq!(q.exit_code(), 0, "{}", q.output());
     let output = q.output();
-    assert_eq!(output.matches("ok  ").count(), 11, "{output}");
+    assert_eq!(output.matches("ok  ").count(), 12, "{output}");
+    assert!(
+        output
+            .contains("ok   a program that keeps crashing is restarted 3 times, then given up on")
+    );
+    // The files demo (D100): a folder ticket and nothing more.
+    for line in [
+        "[librarian] the disk holds: DOCS, SECRET, HELLO.TXT",
+        "[reader] this note lives in DOCS, the only folder reader was given",
+        "[reader] ../SECRET/KEY.TXT: refused, cannot climb out",
+        "[reader] SECRET/KEY.TXT: not found from here",
+        "program reader ended: exited with code 0",
+        "program librarian ended: exited with code 0",
+        "starting a fresh read_kernel",
+        "read_kernel ended 3 times within a minute: not starting it again",
+    ] {
+        assert!(output.contains(&format!("\r\n{line}\r\n")), "{line}");
+    }
     assert!(output.contains("ok   the SD card's data section is found"));
     assert!(output.contains("ok   a program file with writable code is refused"));
     // A starter's programs end before it does (D76).
@@ -476,8 +607,12 @@ fn hostile_programs_are_ended_and_the_kernel_carries_on() {
         .map(|(name, why)| (name, why.split(" (at ").next().unwrap()))
         .collect();
     let forbidden = "used a forbidden instruction";
+    // Two rounds of attacks, then four starts by the keeper (D99).
+    assert_eq!(
+        of_all(&endings, "read_kernel"),
+        ["touched kernel memory"; 6]
+    );
     let expected = [
-        ("read_kernel", "touched kernel memory"),
         ("write_kernel", "touched kernel memory"),
         ("run_kernel", "tried to run kernel code"),
         ("read_nothing", "touched memory that is not its own"),
@@ -575,9 +710,11 @@ fn hostile_programs_are_ended_and_the_kernel_carries_on() {
         .iter()
         .filter(|e| *e == &("nap", "exited with code 0"));
     assert_eq!(naps.count(), 64);
+    // Two rounds; then the quiet ones, the naps, snoop, the files demo's two
+    // and the keeper's read_kernel.
     assert_eq!(
         endings.len(),
-        2 * (expected.len() + 1 + 2 + 2 + 1 + 8 + 20) + 8 + 64 + 1,
+        2 * (expected.len() + 1 + 2 + 2 + 1 + 8 + 20) + 8 + 64 + 1 + 2 + 6,
         "{output}"
     );
 
@@ -695,7 +832,9 @@ fn other_cores_sent_into_the_kernel_stop_and_do_not_disturb_core_0() {
     let k = Kernel::build("cores", &["--features", "test-cores"]);
     let mut q = Qemu::boot("raspi3b", &k.image);
     q.assert_stopped(1..4, &k);
-    q.wait_for_output("up 2 s");
+    q.wait_for_output(PROMPT);
+    let mut keyboard = q.keyboard();
+    q.command(&mut keyboard, "echo still here", "[echo] still here");
     assert_eq!(
         q.output().matches("hello from MiniOS").count(),
         1,
@@ -781,6 +920,12 @@ fn programs_and_the_disk_reader_forbid_unsafe() {
         "user/fs/src/main.rs",
         "user/librarian/src/main.rs",
         "user/reader/src/main.rs",
+        "user/shell/src/main.rs",
+        "user/commands/src/lib.rs",
+        "user/commands/src/bin/ls.rs",
+        "user/commands/src/bin/cat.rs",
+        "user/commands/src/bin/ps.rs",
+        "user/commands/src/bin/echo.rs",
         "minios-fat/src/lib.rs",
     ] {
         let text = fs::read_to_string(root().join(file)).unwrap();
@@ -876,7 +1021,12 @@ fn the_sd_card_is_read_and_bad_cards_change_nothing_else() {
             make::partition_table(&good),
             &garbage,
             CARD_BYTES,
-            vec![reading, "program librarian ended: exited with code 1"],
+            vec![
+                reading,
+                // The card's file system could make nothing of it.
+                "program fs ended: exited with code 2",
+                "ls: that disk's file system has ended",
+            ],
         ),
         (
             "damaged",
@@ -898,10 +1048,13 @@ fn the_sd_card_is_read_and_bad_cards_change_nothing_else() {
             .set_len(*size)
             .unwrap();
         let q = Qemu::boot_with("raspi3b", &k.image, &sd_card(&card));
-        q.wait_for_output("ready, type something");
-        let output = q.output();
+        q.wait_for_output(PROMPT);
+        let mut keyboard = q.keyboard();
         // The memory disk works whatever the card does (D89).
-        let memory = "[reader] this note lives in DOCS, the only folder reader was given";
+        q.command(&mut keyboard, "cat mem:DOCS/NOTE.TXT", "program cat ended");
+        q.command(&mut keyboard, "ls card:", PROMPT);
+        let output = q.output();
+        let memory = "[cat] this note lives in DOCS, the only folder reader was given";
         for line in lines.iter().chain([&memory]) {
             assert!(
                 output.contains(&format!("\r\n{line}\r\n")),
@@ -917,13 +1070,22 @@ fn the_sd_card_is_read_and_bad_cards_change_nothing_else() {
     let card = k.image.with_extension("demo.card");
     make::demo_card(&card).unwrap();
     let q = Qemu::boot_with("raspi3b", &k.image, &sd_card(&card));
-    q.wait_for_output("ready, type something");
+    q.wait_for_output(PROMPT);
+    let mut keyboard = q.keyboard();
+    q.command(&mut keyboard, "ls card:", "program ls ended");
+    q.command(&mut keyboard, "cat card:DOCS/NOTE.TXT", "program cat ended");
+    q.command(
+        &mut keyboard,
+        "cat card:SECRET/KEY.TXT",
+        "program cat ended",
+    );
     let output = q.output();
     for line in [
         reading,
-        "[librarian] the disk holds: DOCS, SECRET, README.TXT",
-        "[reader] this note lives on the SD card, in DOCS",
-        "[reader] ../SECRET/KEY.TXT: refused, cannot climb out",
+        "[ls] DOCS/",
+        "[ls] SECRET/",
+        "[ls] README.TXT          21 bytes",
+        "[cat] this note lives on the SD card, in DOCS",
     ] {
         assert!(
             output.contains(&format!("\r\n{line}\r\n")),

@@ -9,16 +9,19 @@ use minios_core::process::ProcId;
 
 use crate::arch::lock::Lock;
 use crate::arch::programs as images;
+use crate::arch::timer::uptime_ms;
 use crate::arch::{self, Context, Stopped};
 use crate::console::println;
 use crate::disk::{self, DiskError};
 use crate::elf::{ElfError, Image};
 use crate::paging::PAGE;
-use crate::requests::{self, MAX_MESSAGE, MAX_WRITE, Refusal, Request};
+use crate::requests::{
+    self, MAX_ENTRY, MAX_KEYS, MAX_MESSAGE, MAX_TEXT, MAX_WRITE, Refusal, Request,
+};
 use crate::space::{Code, Space, SpaceError};
 use crate::talk::{self, Message};
-use crate::threads;
 use crate::tickets::{Ticket, Tickets};
+use crate::{keyboard, threads};
 
 /// Release builds say only why a program ended, not where (D52).
 const DETAILED: bool = cfg!(debug_assertions) && !cfg!(feature = "test-release-report");
@@ -59,6 +62,13 @@ static BUILT_IN: &[(&str, Kind)] = &[
     ("stranded", elf!("stranded")),
     #[cfg(feature = "test-programs")]
     ("block_attacks", elf!("block_attacks")),
+    ("shell", elf!("shell")),
+    ("ls", elf!("ls")),
+    ("cat", elf!("cat")),
+    ("ps", elf!("ps")),
+    ("echo", elf!("echo")),
+    #[cfg(feature = "test-shell")]
+    ("shell_attacks", elf!("shell_attacks")),
     #[cfg(any(feature = "test-programs", feature = "test-peek-program"))]
     ("nap", Kind::Flat(images::nap)),
     #[cfg(feature = "test-programs")]
@@ -114,7 +124,7 @@ static BUILT_IN: &[(&str, Kind)] = &[
     ("registers", Kind::Flat(images::registers)),
     #[cfg(feature = "test-programs")]
     ("greedy", Kind::Flat(images::greedy)),
-    #[cfg(feature = "test-programs")]
+    #[cfg(any(feature = "test-programs", feature = "test-shell"))]
     ("spin", Kind::Flat(images::spin)),
     #[cfg(feature = "test-programs")]
     ("spoof", Kind::Flat(images::spoof)),
@@ -157,9 +167,16 @@ enum Outcome {
 /// Every program that exists, and who started it.
 struct Record {
     key: usize,
+    name: &'static str,
+    /// The memory it may use, in bytes.
+    limit: usize,
+    /// Its kernel thread, once started.
+    thread: Option<ProcId>,
     starter: Option<usize>,
-    /// Set when its starter ends (D76).
+    /// Set when its starter ends (D76) or stops it (D98).
     must_end: bool,
+    /// Set when its starter stopped it.
+    stopped: bool,
     /// Set once it has ended and given its memory back.
     outcome: Option<Outcome>,
 }
@@ -177,6 +194,8 @@ struct Program {
     /// The talking point and caller of the last message it received and has
     /// not answered yet.
     held: Option<(u8, usize)>,
+    /// The line of text it was started with (D100).
+    text: Vec<u8>,
 }
 
 /// Programs that are ready but whose thread has not picked them up yet.
@@ -209,8 +228,23 @@ pub enum StartError {
 /// bytes of memory in all (D69). Anything missing is refused, never a crash
 /// (D57).
 pub fn start(name: &str, limit: usize, tickets: &[Ticket]) -> Result<Started, StartError> {
+    start_with(name, limit, tickets, &[])
+}
+
+/// Like `start`, also handing the program a line of text (D100).
+pub fn start_with(
+    name: &str,
+    limit: usize,
+    tickets: &[Ticket],
+    text: &[u8],
+) -> Result<Started, StartError> {
     let number = built_in(name).ok_or(StartError::NoSuchProgram)?;
-    launch(number, limit, Tickets::of(tickets), None)
+    let no_memory = || StartError::Memory(SpaceError::NoMemory);
+    let mut copy = Vec::new();
+    copy.try_reserve_exact(text.len())
+        .map_err(|_| no_memory())?;
+    copy.extend_from_slice(text.get(..MAX_TEXT).unwrap_or(text));
+    launch(number, limit, Tickets::of(tickets), None, copy)
 }
 
 /// Starts a copy of the file system program on one disk (D33, D84, D89).
@@ -231,6 +265,7 @@ fn launch(
     limit: usize,
     tickets: Tickets,
     starter: Option<usize>,
+    text: Vec<u8>,
 ) -> Result<Started, StartError> {
     let &(name, kind) = BUILT_IN
         .get(usize::from(number))
@@ -249,8 +284,12 @@ fn launch(
         r.try_reserve(1).map_err(|_| no_memory())?;
         r.push(Record {
             key,
+            name,
+            limit,
+            thread: None,
             starter,
             must_end: false,
+            stopped: false,
             outcome: None,
         });
         Ok(())
@@ -263,6 +302,7 @@ fn launch(
         tickets,
         thread: None,
         held: None,
+        text,
     };
     let waiting = WAITING.with(|w| {
         w.try_reserve(1).map_err(|_| no_memory())?;
@@ -272,13 +312,20 @@ fn launch(
     let spawned =
         waiting.and_then(|()| threads::spawn(name, 0, run, key).map_err(StartError::Thread));
     match spawned {
-        Ok(id) => Ok(Started {
-            id,
-            key,
-            code: layout.code,
-            stack_top: layout.stack_top,
-            extra: layout.extra,
-        }),
+        Ok(id) => {
+            RECORDS.with(|r| {
+                if let Some(x) = r.iter_mut().find(|x| x.key == key) {
+                    x.thread = Some(id);
+                }
+            });
+            Ok(Started {
+                id,
+                key,
+                code: layout.code,
+                stack_top: layout.stack_top,
+                extra: layout.extra,
+            })
+        }
         Err(e) => {
             drop(take(key));
             RECORDS.with(|r| r.retain(|x| x.key != key));
@@ -330,7 +377,7 @@ fn run(key: usize) {
     let outcome = match ending {
         Ending::Exited(code) => Outcome::Exited(code),
         Ending::Failed { .. } => Outcome::Failed,
-        Ending::Stopped => Outcome::Stopped,
+        Ending::Stopped { .. } => Outcome::Stopped,
     };
     // Its starter learns how it ended. The kernel does not wait.
     RECORDS.with(|r| match r.iter_mut().find(|x| x.key == key) {
@@ -343,6 +390,11 @@ fn must_end(key: usize) -> bool {
     RECORDS.with(|r| r.iter().any(|x| x.key == key && x.must_end))
 }
 
+/// Whether its starter stopped it, rather than ended itself.
+fn was_stopped(key: usize) -> bool {
+    RECORDS.with(|r| r.iter().any(|x| x.key == key && x.stopped))
+}
+
 enum Ending {
     Exited(u64),
     Failed {
@@ -350,15 +402,18 @@ enum Ending {
         pc: u64,
         address: u64,
     },
-    /// Its starter ended (D76).
-    Stopped,
+    /// Its starter ended (D76), or stopped it (D98).
+    Stopped {
+        asked: bool,
+    },
 }
 
 impl fmt::Display for Ending {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         match self {
             Ending::Exited(code) => write!(f, "exited with code {code}"),
-            Ending::Stopped => write!(f, "its starter ended"),
+            Ending::Stopped { asked: false } => write!(f, "its starter ended"),
+            Ending::Stopped { asked: true } => write!(f, "stopped by its starter"),
             Ending::Failed { why, .. } if !DETAILED => write!(f, "{why}"),
             Ending::Failed { why, pc, address } => {
                 write!(f, "{why} (at {pc:#x}, address {address:#x})")
@@ -371,7 +426,9 @@ impl Program {
     fn run(&mut self) -> Ending {
         loop {
             if must_end(self.key) {
-                return Ending::Stopped;
+                return Ending::Stopped {
+                    asked: was_stopped(self.key),
+                };
             }
             let space = &self.space;
             match arch::run_program(&mut self.context, |a| space.is_stack_guard(a)) {
@@ -435,8 +492,9 @@ impl Program {
                 ticket,
                 limit,
                 chosen,
-            } => one(self.start(ticket, limit, chosen)?),
-            Request::Wait { ticket } => self.wait(ticket),
+            } => one(self.start(ticket, limit, chosen, Vec::new())?),
+            Request::Wait { ticket } => self.wait(ticket, true),
+            Request::Check { ticket } => self.wait(ticket, false),
             Request::Call {
                 ticket,
                 address,
@@ -463,7 +521,143 @@ impl Program {
                 block,
                 address,
             } => self.read_block(ticket, block, address),
+            Request::StartWith {
+                ticket,
+                limit,
+                chosen,
+                text,
+                length,
+            } => {
+                let text = self.copy_in(text, length as usize)?;
+                one(self.start(ticket, limit, chosen, text)?)
+            }
+            Request::Text { address, room } => one(self.text(address, room as usize)?),
+            Request::ReadKeys {
+                ticket,
+                address,
+                room,
+                ms,
+            } => one(self.read_keys(ticket, address, room as usize, ms)?),
+            Request::Show {
+                ticket,
+                address,
+                length,
+            } => one(self.show(ticket, address, length as usize)?),
+            Request::Stop { ticket } => one(self.stop(ticket)?),
+            Request::ListPrograms {
+                ticket,
+                index,
+                address,
+                room,
+            } => one(self.list(ticket, index, address, room as usize)?),
         }
+    }
+
+    /// Copies the text it was started with into its memory.
+    fn text(&mut self, address: u64, room: usize) -> Result<u64, Refusal> {
+        if self.text.len() > room {
+            return Err(Refusal::TooBig);
+        }
+        self.space
+            .write(address, &self.text)
+            .map_err(|_| Refusal::BadAddress)?;
+        Ok(self.text.len() as u64)
+    }
+
+    /// Hands over typed keys, waiting up to `ms` for the first (D94).
+    fn read_keys(
+        &mut self,
+        ticket: u64,
+        address: u64,
+        room: usize,
+        ms: u64,
+    ) -> Result<u64, Refusal> {
+        let Some(Ticket::Keyboard) = self.tickets.get(ticket) else {
+            return Err(Refusal::NoTicket);
+        };
+        let bad = |_| Refusal::BadAddress;
+        // Checked first, so that no typed key is taken and then lost.
+        self.space.check_write(address, room).map_err(bad)?;
+        let mut keys = [0; MAX_KEYS];
+        let keys = keys.get_mut(..room).ok_or(Refusal::TooBig)?;
+        let until = uptime_ms().saturating_add(ms);
+        loop {
+            let n = keyboard::take(keys);
+            if n > 0 {
+                let typed = keys.get(..n).unwrap_or_default();
+                let written = self.space.write(address, typed).map_err(bad);
+                // Typed input may be a password: no copy is left behind.
+                keys.fill(0);
+                written?;
+                return Ok(n as u64);
+            }
+            if uptime_ms() >= until || must_end(self.key) {
+                return Ok(0);
+            }
+            threads::sleep_ms(CHECK_MS);
+        }
+    }
+
+    /// Shows the shell's echo and prompt, untagged (D94). Control bytes
+    /// other than new line and backspace are replaced.
+    fn show(&mut self, ticket: u64, address: u64, length: usize) -> Result<u64, Refusal> {
+        let Some(Ticket::Keyboard) = self.tickets.get(ticket) else {
+            return Err(Refusal::NoTicket);
+        };
+        let mut text = [0; MAX_WRITE];
+        let text = text.get_mut(..length).ok_or(Refusal::TooBig)?;
+        self.space
+            .read(address, text)
+            .map_err(|_| Refusal::BadAddress)?;
+        for byte in text.iter_mut() {
+            *byte = requests::shown(*byte);
+        }
+        let text = core::str::from_utf8(text).unwrap_or("?");
+        crate::console::print(format_args!("{text}"));
+        Ok(length as u64)
+    }
+
+    /// Stops a program this one started, at once (D98). Its own programs
+    /// end with it (D76).
+    fn stop(&mut self, ticket: u64) -> Result<u64, Refusal> {
+        let Some(Ticket::Child { key, .. }) = self.tickets.get(ticket) else {
+            return Err(Refusal::NoTicket);
+        };
+        RECORDS.with(|r| {
+            if let Some(x) = r.iter_mut().find(|x| x.key == key && x.outcome.is_none()) {
+                x.must_end = true;
+                x.stopped = true;
+            }
+        });
+        Ok(0)
+    }
+
+    /// Describes the running program at `index` (D97): its number, whether
+    /// it is ending, its memory limit in KB, its processor time in ms, and
+    /// its name. Never an address. Answers the length, 0 past the last.
+    fn list(&mut self, ticket: u64, index: u64, address: u64, room: usize) -> Result<u64, Refusal> {
+        let Some(Ticket::Programs) = self.tickets.get(ticket) else {
+            return Err(Refusal::NoTicket);
+        };
+        let found = RECORDS.with(|r| {
+            let index = usize::try_from(index).ok()?;
+            let x = r.iter().filter(|x| x.outcome.is_none()).nth(index)?;
+            Some((x.key, x.must_end, x.limit, x.thread, x.name))
+        });
+        let Some((key, ending, limit, thread, name)) = found else {
+            return Ok(0);
+        };
+        // Outside the lock: the scheduler has its own.
+        let cpu = thread.and_then(threads::cpu_ms).unwrap_or(0);
+        let entry = describe(key, ending, limit, cpu, name);
+        let entry = entry.as_slice();
+        if entry.len() > room {
+            return Err(Refusal::TooBig);
+        }
+        self.space
+            .write(address, entry)
+            .map_err(|_| Refusal::BadAddress)?;
+        Ok(entry.len() as u64)
     }
 
     /// Sends a message and waits for the answer (D80). Answers its length,
@@ -600,7 +794,13 @@ impl Program {
 
     /// Starts the program a start ticket names, lending it part of this
     /// program's memory and some of its tickets (D69, D74).
-    fn start(&mut self, ticket: u64, limit: u64, chosen: u64) -> Result<u64, Refusal> {
+    fn start(
+        &mut self,
+        ticket: u64,
+        limit: u64,
+        chosen: u64,
+        text: Vec<u8>,
+    ) -> Result<u64, Refusal> {
         let Some(Ticket::Start(number)) = self.tickets.get(ticket) else {
             return Err(Refusal::NoTicket);
         };
@@ -610,7 +810,7 @@ impl Program {
         room.add(placeholder).ok_or(Refusal::NoRoom)?;
         let pages = usize::try_from(limit).map_err(|_| Refusal::OverLimit)? / PAGE;
         self.space.lend(pages).map_err(refusal)?;
-        match launch(number, pages * PAGE, given, Some(self.key)) {
+        match launch(number, pages * PAGE, given, Some(self.key), text) {
             Ok(started) => {
                 let child = Ticket::Child {
                     key: started.key,
@@ -631,8 +831,9 @@ impl Program {
     }
 
     /// Waits for a program this one started (D77). Answers 0 and its exit
-    /// code, 1 if it failed, or 2 if it was stopped.
-    fn wait(&mut self, ticket: u64) -> Result<(u64, u64), Refusal> {
+    /// code, 1 if it failed, or 2 if it was stopped. Without `block`,
+    /// answers 3 at once if it is still running.
+    fn wait(&mut self, ticket: u64, block: bool) -> Result<(u64, u64), Refusal> {
         let Some(Ticket::Child { key, pages }) = self.tickets.get(ticket) else {
             return Err(Refusal::NoTicket);
         };
@@ -649,6 +850,9 @@ impl Program {
                     Outcome::Failed => (1, 0),
                     Outcome::Stopped => (2, 0),
                 });
+            }
+            if !block {
+                return Ok((3, 0));
             }
             if must_end(self.key) {
                 // Its own run loop ends it next.
@@ -682,6 +886,44 @@ impl Program {
             }
         }
         Ok(length as u64)
+    }
+}
+
+/// One entry of the program list (D97), as `ps` reads it.
+fn describe(key: usize, ending: bool, limit: usize, cpu: u64, name: &str) -> Entry {
+    let mut e = Entry {
+        bytes: [0; MAX_ENTRY],
+        length: 0,
+    };
+    let number = u32::try_from(key).unwrap_or(u32::MAX);
+    let kb = u32::try_from(limit >> 10).unwrap_or(u32::MAX);
+    let ms = u32::try_from(cpu).unwrap_or(u32::MAX);
+    e.put(&number.to_le_bytes());
+    e.put(&[u8::from(ending)]);
+    e.put(&kb.to_le_bytes());
+    e.put(&ms.to_le_bytes());
+    e.put(name.as_bytes());
+    e
+}
+
+struct Entry {
+    bytes: [u8; MAX_ENTRY],
+    length: usize,
+}
+
+impl Entry {
+    /// Adds what fits.
+    fn put(&mut self, more: &[u8]) {
+        for &b in more {
+            if let Some(slot) = self.bytes.get_mut(self.length) {
+                *slot = b;
+                self.length += 1;
+            }
+        }
+    }
+
+    fn as_slice(&self) -> &[u8] {
+        self.bytes.get(..self.length).unwrap_or_default()
     }
 }
 

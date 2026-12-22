@@ -8,7 +8,7 @@ use minios_core::process::ProcId;
 
 use crate::arch::lock::Lock;
 use crate::arch::memory::{self, THREADS};
-use crate::arch::timer::now_us;
+use crate::arch::timer::{now_us, uptime_ms};
 use crate::arch::{qemu, sabotage};
 use crate::console::println;
 use crate::paging::KERNEL_BASE;
@@ -34,6 +34,13 @@ fn run(_: usize) {
         ("too many threads are refused", too_many),
         ("an ended thread's stack is wiped", wiped),
     ];
+    // The test times these against the Mac's clock: the kernel keeps time.
+    for second in [1, 4] {
+        while uptime_ms() < second * 1000 {
+            sleep_ms(10);
+        }
+        println!("up {second} s");
+    }
     // The scheduler's lists keep the biggest size they ever had. Reach that
     // first, so that any growth from here on is a leak.
     let mut failed = u64::from(!too_many());

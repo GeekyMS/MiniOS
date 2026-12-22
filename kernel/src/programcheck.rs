@@ -12,7 +12,7 @@ use crate::console::println;
 use crate::elf::ElfError;
 use crate::programs::{self, StartError, Started};
 use crate::tickets::Ticket;
-use crate::{disk, talk, threads};
+use crate::{disk, keeper, talk, threads};
 
 const LIMIT: usize = 256 << 10;
 
@@ -55,6 +55,15 @@ fn run(_: usize) {
     );
     // Serves every round, so its memory is in use before the first.
     let disk = programs::start_file_system(LIMIT, disk::MEMORY);
+    // The files demo (D100): the librarian holds the whole disk and gives
+    // `reader` one folder. The test checks their lines.
+    let reader = Ticket::Start(programs::built_in("reader").unwrap_or(u8::MAX));
+    match programs::start("librarian", LIMIT, &[Ticket::Print, disk, reader]) {
+        Ok(librarian) => {
+            wait_for(&[librarian.id]);
+        }
+        Err(why) => println!("cannot start librarian: {why:?}"),
+    }
     // The test boots with the demo card (D90).
     let card = disk::start_card();
     check(
@@ -80,6 +89,13 @@ fn run(_: usize) {
         println!("memory before {before:?}, after {after:?}");
     }
     check("no memory is lost when programs end", after == before);
+    // The shell's keeper (D99), with a program that crashes at once: three
+    // restarts, then it gives up instead of looping for ever.
+    let starts = keeper::keep("read_kernel", LIMIT, &Vec::new, &[]);
+    check(
+        "a program that keeps crashing is restarted 3 times, then given up on",
+        starts == 4,
+    );
     check("programs land at different addresses", random_places());
     check("program memory is wiped when freed", wiped_when_freed());
     qemu::exit(failed)

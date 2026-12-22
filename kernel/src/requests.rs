@@ -9,8 +9,17 @@ use crate::paging::PAGE;
 pub const MAX_WRITE: usize = 1024;
 /// The longest message between programs, each way (D88).
 pub const MAX_MESSAGE: usize = 1024;
+/// The most typed keys one read hands over.
+pub const MAX_KEYS: usize = 256;
+/// The longest description of one program in the list (D97).
+pub const MAX_ENTRY: usize = 64;
 /// What a reply passes when it hands over no ticket.
 const NO_TICKET: u64 = u64::MAX;
+/// The longest text line a program can be started with (D100).
+pub const MAX_TEXT: usize = 256;
+/// Where `StartWith` keeps the text's length: above every address a program
+/// can have.
+const TEXT_LENGTH_SHIFT: u32 = 48;
 /// The most pages one request for memory may add.
 pub const MAX_GROW_PAGES: u64 = 256;
 
@@ -72,6 +81,50 @@ pub enum Request {
         block: u64,
         address: u64,
     },
+    /// Like `Start`, also handing the new program a line of text (D100).
+    StartWith {
+        ticket: u64,
+        limit: u64,
+        chosen: u64,
+        text: u64,
+        length: u64,
+    },
+    /// Copy the text it was started with.
+    Text {
+        address: u64,
+        room: u64,
+    },
+    /// Read typed keys through the keyboard ticket, waiting at most `ms`
+    /// for the first (D94).
+    ReadKeys {
+        ticket: u64,
+        address: u64,
+        room: u64,
+        ms: u64,
+    },
+    /// Show text untagged, through the keyboard ticket: the shell's echo
+    /// and prompt (D94).
+    Show {
+        ticket: u64,
+        address: u64,
+        length: u64,
+    },
+    /// Stop a program this one started, at once (D98).
+    Stop {
+        ticket: u64,
+    },
+    /// Like `Wait`, but answers at once, 3 if it is still running.
+    Check {
+        ticket: u64,
+    },
+    /// Describe the running program at `index`, through a program list
+    /// ticket (D97).
+    ListPrograms {
+        ticket: u64,
+        index: u64,
+        address: u64,
+        room: u64,
+    },
 }
 
 impl Request {
@@ -80,6 +133,7 @@ impl Request {
         matches!(
             self,
             Request::Wait { .. }
+                | Request::Check { .. }
                 | Request::Call { .. }
                 | Request::Receive { .. }
                 | Request::ReadBlock { .. }
@@ -113,6 +167,18 @@ pub enum Refusal {
 impl Refusal {
     pub fn answer(self) -> u64 {
         (self as u64).wrapping_neg()
+    }
+}
+
+/// What `Show` may put on the screen untagged: printable text, new lines
+/// and backspace. Anything else could be a control sequence for the
+/// terminal, so it becomes `?`.
+// Used by the kernel's own code, which the Mac does not build.
+#[cfg_attr(not(target_os = "none"), allow(dead_code))]
+pub fn shown(byte: u8) -> u8 {
+    match byte {
+        b' '..=b'~' | b'\n' | 0x08 => byte,
+        _ => b'?',
     }
 }
 
@@ -162,6 +228,38 @@ pub fn decode(number: u64, arguments: [u64; 4]) -> Result<Request, Refusal> {
             block: b,
             address: c,
         }),
+        12 if d >> TEXT_LENGTH_SHIFT > MAX_TEXT as u64 => Err(Refusal::TooBig),
+        12 => Ok(Request::StartWith {
+            ticket: a,
+            limit: b,
+            chosen: c,
+            text: d & ((1 << TEXT_LENGTH_SHIFT) - 1),
+            length: d >> TEXT_LENGTH_SHIFT,
+        }),
+        13 => Ok(Request::Text {
+            address: a,
+            room: b.min(MAX_TEXT as u64),
+        }),
+        14 => Ok(Request::ReadKeys {
+            ticket: a,
+            address: b,
+            room: c.min(MAX_KEYS as u64),
+            ms: d,
+        }),
+        15 if c > MAX_WRITE as u64 => Err(Refusal::TooBig),
+        15 => Ok(Request::Show {
+            ticket: a,
+            address: b,
+            length: c,
+        }),
+        16 => Ok(Request::Stop { ticket: a }),
+        17 => Ok(Request::Check { ticket: a }),
+        18 => Ok(Request::ListPrograms {
+            ticket: a,
+            index: b,
+            address: c,
+            room: d.min(MAX_ENTRY as u64),
+        }),
         _ => Err(Refusal::NotARequest),
     }
 }
@@ -196,7 +294,7 @@ mod tests {
 
     #[test]
     fn bad_requests_are_refused() {
-        for number in [12, 13, 99, 1 << 32, u64::MAX] {
+        for number in [19, 20, 99, 1 << 32, u64::MAX] {
             assert_eq!(decode(number, [0, 0, 0, 0]), Err(Refusal::NotARequest));
         }
         assert_eq!(decode(1, [0, 0, 1025, 0]), Err(Refusal::TooBig));
@@ -246,5 +344,63 @@ mod tests {
         };
         assert_eq!(decode(11, [1, 2, 3, 0]), Ok(read));
         assert!(read.answers_twice() && !Request::Drop { ticket: 0 }.answers_twice());
+    }
+
+    #[test]
+    fn shown_text_cannot_carry_control_sequences() {
+        for byte in 0..=255u8 {
+            let out = shown(byte);
+            let safe = (b' '..=b'~').contains(&out) || out == b'\n' || out == 0x08;
+            assert!(safe, "{byte:#x}");
+            assert_ne!(out, 0x1b);
+        }
+        assert_eq!(shown(b'a'), b'a');
+        assert_eq!(shown(0x1b), b'?');
+        assert_eq!(shown(b'\r'), b'?', "no going back over a line");
+        assert_eq!(shown(0x9b), b'?', "the one-byte form of ESC [");
+    }
+
+    #[test]
+    fn shell_requests_decode() {
+        let start = |text, length| Request::StartWith {
+            ticket: 1,
+            limit: 2,
+            chosen: 3,
+            text,
+            length,
+        };
+        assert_eq!(decode(12, [1, 2, 3, 0x1234]), Ok(start(0x1234, 0)));
+        let full = 256 << 48 | 0xffff_ffff_ffff;
+        assert_eq!(
+            decode(12, [1, 2, 3, full]),
+            Ok(start(0xffff_ffff_ffff, 256))
+        );
+        for too_long in [257 << 48, u64::MAX, 1 << 63] {
+            assert_eq!(decode(12, [1, 2, 3, too_long]), Err(Refusal::TooBig));
+        }
+        let text = Request::Text {
+            address: 5,
+            room: 256,
+        };
+        assert_eq!(decode(13, [5, u64::MAX, 0, 0]), Ok(text), "room is capped");
+        let keys = Request::ReadKeys {
+            ticket: 1,
+            address: 2,
+            room: 256,
+            ms: u64::MAX,
+        };
+        assert_eq!(decode(14, [1, 2, 9999, u64::MAX]), Ok(keys));
+        assert_eq!(decode(15, [1, 2, 1025, 0]), Err(Refusal::TooBig));
+        assert_eq!(decode(16, [4, 0, 0, 0]), Ok(Request::Stop { ticket: 4 }));
+        let check = Request::Check { ticket: 4 };
+        assert_eq!(decode(17, [4, 0, 0, 0]), Ok(check));
+        assert!(check.answers_twice());
+        let list = Request::ListPrograms {
+            ticket: 1,
+            index: 2,
+            address: 3,
+            room: 64,
+        };
+        assert_eq!(decode(18, [1, 2, 3, 1000]), Ok(list));
     }
 }

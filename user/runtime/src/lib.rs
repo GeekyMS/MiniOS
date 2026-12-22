@@ -7,6 +7,7 @@
 #![no_std]
 
 pub mod fs;
+pub mod line;
 
 /// The longest message between programs, each way (D88).
 pub const MAX_MESSAGE: usize = 1024;
@@ -24,6 +25,20 @@ const RECEIVE: u64 = 8;
 const REPLY: u64 = 9;
 const DROP: u64 = 10;
 const READ_BLOCK: u64 = 11;
+const START_WITH: u64 = 12;
+const TEXT: u64 = 13;
+const READ_KEYS: u64 = 14;
+const SHOW: u64 = 15;
+const STOP: u64 = 16;
+const CHECK: u64 = 17;
+const LIST_PROGRAMS: u64 = 18;
+
+/// The longest text line a program can be started with (D100).
+pub const MAX_TEXT: usize = 256;
+/// The longest description of one program in the list (D97).
+pub const MAX_ENTRY: usize = 64;
+/// Waits for ever, for `read_keys`.
+pub const FOREVER: u64 = u64::MAX;
 
 /// What `reply` passes when it hands over no ticket.
 const NO_TICKET: u64 = u64::MAX;
@@ -140,11 +155,107 @@ pub enum Ended {
 
 pub fn wait(ticket: u64) -> Result<Ended, Refusal> {
     let (how, code) = request(WAIT, ticket, 0, 0, 0)?;
-    Ok(match how {
+    Ok(ended(how, code))
+}
+
+fn ended(how: u64, code: u64) -> Ended {
+    match how {
         0 => Ended::Exited(code),
         1 => Ended::Failed,
         _ => Ended::Stopped,
-    })
+    }
+}
+
+/// Like `start`, also handing the program `text` (at most `MAX_TEXT`
+/// bytes, D100).
+pub fn start_with(ticket: u64, limit: u64, chosen: u64, text: &[u8]) -> Result<u64, Refusal> {
+    let text = text.get(..MAX_TEXT).unwrap_or(text);
+    let packed = (text.len() as u64) << 48 | address(text);
+    request(START_WITH, ticket, limit, chosen, packed).map(|(t, _)| t)
+}
+
+/// The text this program was started with. Returns its length.
+pub fn text(out: &mut [u8; MAX_TEXT]) -> usize {
+    request(TEXT, address_mut(out), MAX_TEXT as u64, 0, 0).map_or(0, |(n, _)| n as usize)
+}
+
+/// Typed keys, through the keyboard ticket, waiting at most `ms` for the
+/// first (D94). Returns how many; 0 if none came in time.
+pub fn read_keys(ticket: u64, out: &mut [u8], ms: u64) -> Result<usize, Refusal> {
+    request(READ_KEYS, ticket, address_mut(out), out.len() as u64, ms).map(|(n, _)| n as usize)
+}
+
+/// Shows text untagged, through the keyboard ticket (D94).
+pub fn show(ticket: u64, text: &[u8]) -> Result<(), Refusal> {
+    for chunk in text.chunks(1024) {
+        request(SHOW, ticket, address(chunk), chunk.len() as u64, 0)?;
+    }
+    Ok(())
+}
+
+/// Stops a program this one started (D98). `wait` or `check` then says it
+/// was stopped.
+pub fn stop(ticket: u64) -> Result<(), Refusal> {
+    request(STOP, ticket, 0, 0, 0).map(|_| ())
+}
+
+/// How a started program ended, or `None` if it is still running.
+pub fn check(ticket: u64) -> Result<Option<Ended>, Refusal> {
+    let (how, code) = request(CHECK, ticket, 0, 0, 0)?;
+    Ok((how != 3).then(|| ended(how, code)))
+}
+
+/// One running program, as the program list describes it (D97).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Program {
+    pub number: u32,
+    pub ending: bool,
+    pub limit_kb: u32,
+    pub cpu_ms: u32,
+    name: [u8; MAX_ENTRY],
+    name_length: usize,
+}
+
+impl Program {
+    pub fn name(&self) -> &[u8] {
+        self.name.get(..self.name_length).unwrap_or(&[])
+    }
+}
+
+/// The running program at `index`, through a program list ticket, or
+/// `None` past the last.
+pub fn list_programs(ticket: u64, index: u64) -> Result<Option<Program>, Refusal> {
+    let mut entry = [0; MAX_ENTRY];
+    let (n, _) = request(
+        LIST_PROGRAMS,
+        ticket,
+        index,
+        address_mut(&mut entry),
+        MAX_ENTRY as u64,
+    )?;
+    let entry = entry.get(..n as usize).unwrap_or(&[]);
+    if entry.is_empty() {
+        return Ok(None);
+    }
+    let word = |at: usize| -> Option<u32> {
+        let b = entry.get(at..at + 4)?;
+        Some(u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+    };
+    let (Some(number), Some(&ending), Some(limit_kb), Some(cpu_ms), Some(name)) =
+        (word(0), entry.get(4), word(5), word(9), entry.get(13..))
+    else {
+        return Ok(None);
+    };
+    let mut program = Program {
+        number,
+        ending: ending != 0,
+        limit_kb,
+        cpu_ms,
+        name: [0; MAX_ENTRY],
+        name_length: name.len(),
+    };
+    program.name[..name.len()].copy_from_slice(name);
+    Ok(Some(program))
 }
 
 /// Sends the first `length` bytes of `message` through a talk ticket and

@@ -1,10 +1,15 @@
-//! The machine code of the programs built into the kernel. Until there is a
-//! loader (B7) they are small assembly programs, kept as plain bytes: the
-//! kernel copies them into program memory and never runs them itself.
+//! The machine code of the small assembly programs built into the kernel,
+//! kept as plain bytes: the kernel copies them into program memory and
+//! never runs them itself. Programs written in Rust go through the loader
+//! instead (D85).
 use core::arch::global_asm;
 
 global_asm!(include_str!("programs.s"));
-#[cfg(any(feature = "test-programs", feature = "test-peek-program"))]
+#[cfg(any(
+    feature = "test-programs",
+    feature = "test-peek-program",
+    feature = "test-shell"
+))]
 global_asm!(include_str!("hostile.s"));
 
 macro_rules! programs {
@@ -56,7 +61,6 @@ programs!(
     bad_requests,
     registers,
     greedy,
-    spin,
     spoof,
     snoop,
     fuzz,
@@ -72,3 +76,6 @@ programs!(
 
 #[cfg(any(feature = "test-programs", feature = "test-peek-program"))]
 programs!(nap);
+
+#[cfg(any(feature = "test-programs", feature = "test-shell"))]
+programs!(spin);

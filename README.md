@@ -17,7 +17,8 @@ It grew out of an H230 project in two parts:
   their own memory with only the permissions (tickets) they were handed,
   and a file system that runs as an ordinary program, where a ticket for a
   folder reaches nothing outside it, on a disk built into the kernel and on
-  the SD card. Next: a shell. See
+  the SD card, and a shell that gives each command only what its line
+  names. Next: attacking and hardening all of it (B8). See
   [PLAN.md](PLAN.md) for the milestones and their status.
 
 ## Layout
@@ -30,8 +31,8 @@ It grew out of an H230 project in two parts:
   for the kernel and the tests.
 - `kernel/`: the bare-metal Raspberry Pi kernel.
 - `user/`: programs that run on MiniOS, written in Rust (the file system,
-  demos, and hostile programs for the tests). The kernel's build compiles
-  them and carries them inside it.
+  the shell and its commands, demos, and hostile programs for the tests).
+  The kernel's build compiles them and carries them inside it.
 
 ## Documents
 
@@ -71,12 +72,24 @@ MINIOS_MACHINE=raspi4b cargo kernel --features pi4    # Raspberry Pi 4
 
 On the Pi 3 it starts a program that starts two more with only the tickets
 each should have (one well-behaved, one that tries to read the kernel and is
-ended). It starts the file system, and a program that holds the whole disk
-gives another a ticket for one folder; that one reads a file in it and
-fails to get out of it. It does the same again on the SD card, through a
-second copy of the file system that sees only the card's data section. Then
-it runs threads of different priority for 5 seconds and echoes what you
-type. Press Ctrl-C to leave QEMU.
+ended). It starts a copy of the file system for the disk built into the
+kernel and one for the SD card's data section, then the shell:
+
+```
+minios> ls card:
+[ls] DOCS/
+[ls] SECRET/
+[ls] README.TXT          21 bytes
+program ls ended: exited with code 0
+minios> cat mem:DOCS/NOTE.TXT
+[cat] this note lives in DOCS, the only folder reader was given
+program cat ended: exited with code 0
+```
+
+`help` lists the commands: `ls`, `cat`, `ps` and `echo`. Files are named
+with their disk, `mem:` or `card:`, and each command gets a ticket for only
+the folder or file named. Ctrl-C stops a running command. Ctrl-A then X
+leaves QEMU.
 
 A demo card image is made and put in the Pi 3's card slot each time.
 `MINIOS_CARD=none cargo kernel` leaves the slot empty, and

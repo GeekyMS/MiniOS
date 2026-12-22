@@ -37,6 +37,8 @@ test-dma = ["qemu-test"]
 test-stack-overflow = ["qemu-test"]
 test-heap-overflow = ["qemu-test"]
 test-programs = ["qemu-test"]
+# The shell with two more commands: one that never ends, one that attacks.
+test-shell = ["qemu-test"]
 test-peek-program = ["qemu-test"]
 test-peek-pool = ["qemu-test"]
 # Makes a development build report crashes the way a release build does.

@@ -5,14 +5,16 @@ from the start (D31). This file records what we defend against, how, and
 where each defense gets built. Read it before every milestone and update it
 in the same commit as the code.
 
-**Status: B6 done. The kernel runs untrusted programs at EL0, each in its
+**Status: B7 done. The kernel runs untrusted programs at EL0, each in its
 own memory, and survives a set of hostile ones. Programs can do only what
 their tickets allow (D66), and start other programs with part of what they
 hold. The file system is a program like any other (D33), reached by
 messages, and a folder ticket reaches only that folder (D81). The SD card
 is read by a small kernel driver without DMA, and programs reach only its
-data section, through their own copy of the file system (D89, D90).** Nothing here counts as a
-defense until a test attacks it and the attack fails.
+data section, through their own copy of the file system (D89, D90). The
+shell is the only program that can read the keyboard, and starts each
+command with tickets for exactly what its line names (D94, D95).** Nothing
+here counts as a defense until a test attacks it and the attack fails.
 
 Hardware facts below were written from general knowledge of the boards.
 Check each one against the ARM and Raspberry Pi documentation in the
@@ -63,18 +65,18 @@ Status: Planned, Partial, Tested, or Gap (known, not defended).
 |---|---|---|---|---|
 | C1 | Reading or changing another program's memory | Separate page tables per process | B5 | Partial: own page tables and address-space number per program, all its pages checked to be its own at start. No test has one program aim at another's address yet |
 | C2 | Gaining privileges | Capabilities (D32): no access that was not handed over | B5 | Tested: printing and starting need tickets; forged, missing and wrong-kind tickets are refused |
-| C3 | Confused deputy (tricking a privileged program into misusing its access) | Capabilities (D32): the request carries its own access | B5, B7 | Partial: every request names the ticket it uses, and the kernel stamps every message with the caller's ticket number, so the file system acts with the caller's access, never its own (tested). Programs that serve others beyond the file system come later |
+| C3 | Confused deputy (tricking a privileged program into misusing its access) | Capabilities (D32): the request carries its own access | B5, B7 | Partial: every request names the ticket it uses, and the kernel stamps every message with the caller's ticket number, so the file system acts with the caller's access, never its own (tested). The shell holds both whole-disk tickets and acts for the person typing: it opens only what the line names and hands on only that (D95, tested) |
 | C4 | Child processes inheriting too much | `spawn` lists exactly what the child gets (D34) | B5 | Tested: a started program gets only the tickets chosen and memory lent out of its starter's limit |
 | C5 | Using up CPU, memory or process slots | Preemption, plus per-process limits | B4, B5 | Partial: thread count and name length capped; no thread or program can keep the processor or run without being charged (tested). Memory limit per program, page tables included (tested). Programs started by programs share their first ancestor's limit (tested with a program that keeps starting copies of itself). Not limited: how much a program with the print ticket prints |
 
 ### Files, programs and supply chain
 | # | Attack | Planned defense | Where | Status |
 |---|---|---|---|---|
-| D-1 | Malicious program file | Strict ELF loader with bounds checks; rejects writable+executable segments; fuzzed on the Mac | B6, B7 | Partial: the loader (D85) is tested on the Mac with an attack per rule and 50,000 damaged files, and in QEMU with a real program made writable and runnable. Only programs built into the kernel go through it until B7 |
+| D-1 | Malicious program file | Strict ELF loader with bounds checks; rejects writable+executable segments; fuzzed on the Mac | B6, B7 | Partial: the loader (D85) is tested on the Mac with an attack per rule and 50,000 damaged files, and in QEMU with a real program made writable and runnable. Programs still come only from inside the kernel (D96) |
 | D-2 | Malicious file system image | Same treatment for the FAT32 parser | B6 | Tested: the reader is tested on the Mac with hand-made traps (chains that loop or leave the disk, lying sizes and headers) and 20,000 damaged disks, and runs outside the kernel. In QEMU, SD cards with damaged partition tables, a random data section and damaged folders change nothing but that card's own file system |
 | D-2b | Malicious or broken SD card | The card's answers are checked, every wait has a time limit, no DMA (D91, D93) | B6 | Partial: the driver is tested on the Mac against a fake card that goes silent, stays busy, reports errors or answers garbage (3,000 random runs); in QEMU with missing and old cards. Real hardware not yet tried |
 | D-3 | Path tricks such as `../` | Paths resolved in one place, relative to what was granted | B6 | Tested: `..`, `.`, a leading `/` and empty parts are refused; from a folder ticket, nothing outside it can be named |
-| D-4 | Tampered or unknown programs | Signed programs (D35) | B7 | Planned |
+| D-4 | Tampered or unknown programs | Signed programs (D35) | After B7 | Planned: until then no program comes from outside the kernel (D96). How programs from the card will be approved (a signature library, our own signature code, or a list of fingerprints in the kernel) is undecided |
 | D-5 | Malicious dependency | Dependencies kept minimal, versions locked, each one justified in `DECISIONS.md` | All | Partial: core and kernel have no third-party code (D43) |
 
 ### Hardware and physical access
@@ -310,6 +312,49 @@ Known gaps:
 - A card swapped while running is not noticed: the kernel keeps the data
   section it found at start.
 - The card is not checked for tampering (E2) or encrypted (E3).
+
+## The shell (B7)
+
+Attacked by a hostile command started through the shell in QEMU, by typed
+escape codes and a flood of every byte value, by a program that crashes as
+soon as it starts, and on the Mac with 200,000 random keys. Each defense was
+also removed to see a test fail (see `EXPERIMENTS.md`).
+
+| Attack | Defense |
+|---|---|
+| A program reading what is typed (a keylogger) | Only the holder of the keyboard ticket can read keys. The kernel gives it to the shell alone, and it can be neither passed on nor dropped (D94) |
+| A program printing as if it were the shell or the kernel | Showing text untagged also needs the keyboard ticket; everything else printed is still tagged with its program's name |
+| A command reaching more than its line names | The shell opens exactly the folder or file named and gives the command that ticket and its print ticket, nothing else; `ps` gets only the program list (D95) |
+| Typed escape codes, or a program, sending control sequences to the terminal | The shell drops escape sequences and control keys; the kernel turns anything but printable text, new line and backspace into `?` before showing it |
+| A command that never ends | Ctrl-C stops it at once, wherever it is, and its own programs end with it (D98) |
+| One program stopping another's command | Stopping needs the child ticket, which only the starter holds |
+| Learning addresses from `ps` | The program list carries a number, a state, a memory limit, processor time and a name, and no address (D97) |
+| Seeing the program list at all | Needs its own ticket, which only the shell, and through it `ps`, holds |
+| A shell that crashes, or crashes as soon as it starts | A fresh shell with fresh tickets, at most three times a minute; then the kernel says so and stops trying (D99) |
+| A very long line, or a long text for a command | Lines stop at 128 characters; a command's text is at most 256 bytes, checked by the kernel |
+| A flood of input | The input buffer drops and counts what it cannot hold; the shell carries on afterwards |
+
+Known gaps:
+- **No login.** Whoever reaches the serial port is the user, with every
+  ticket the shell holds.
+- The shell itself can show untagged text, so a bug in it could print
+  something that looks like a kernel line. Control codes are still removed.
+- The restart limit is tested with a stand-in program that crashes, not by
+  crashing the real shell.
+- During a flood, input interrupts take nearly all of the processor: in one
+  QEMU run about 850,000 of 1,048,576 bytes were dropped in one go and the
+  shell barely ran until the flood stopped. A real serial port at 115,200
+  baud delivers about 11,500 bytes a second, far less than QEMU did.
+- `ps` shows every program's processor time, which says a little about what
+  other programs are doing. Only `ps` gets the list.
+- Waiting is still done by checking every 10 ms: the shell and each file
+  system use about 4% of the processor while idle (seen with `ps`).
+- Keys typed while a command runs are dropped, except Ctrl-C. A password
+  typed then is lost, not leaked.
+- Typed keys are wiped from the input buffer, the kernel's copy and the
+  shell's line, but no test checks that they are gone.
+- A command's text comes from the person typing and is passed as it is;
+  each command must treat it as untrusted.
 
 ## The GPU and DMA path (D38)
 

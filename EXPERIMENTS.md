@@ -540,3 +540,96 @@ My own mistakes, found and fixed:
    had started; I stopped that process by hand.
 
 Not tried: a real Pi 3 and a real card.
+
+## B7 — the shell
+
+**Tests: 231 passing** (86 core, 59 kernel logic on the Mac, 26 that boot the
+kernel, 11 shell line editing, 11 disk reader, 14 host, 12 simulator-driven,
+12 real processes). The suite passed 4 full runs in a row before the last
+test was added, and once after.
+
+The release kernel, booted with the demo card, typed into over the serial
+port:
+
+```
+MiniOS shell. Type help to see the commands.
+minios> ls card:
+[ls] DOCS/
+[ls] SECRET/
+[ls] README.TXT          21 bytes
+program ls ended: exited with code 0
+minios> ls mem:DOCS
+[ls] EMPTY.TXT            0 bytes
+[ls] LONG.TXT          3000 bytes
+[ls] NOTE.TXT            58 bytes
+program ls ended: exited with code 0
+minios> ps
+[ps]   NO  NAME            STATE     MEMORY       CPU
+[ps]    3  fs              running   256 KB    623 ms
+[ps]    4  fs              running   256 KB    602 ms
+[ps]    5  shell           running  1024 KB    597 ms
+[ps]   10  ps              running   128 KB      0 ms
+program ps ended: exited with code 0
+minios> cat card:DOCS
+cat: that is a folder, not a file
+minios> secret-pass^C
+minios>
+```
+
+The `ps` above is about 14 seconds after boot: the two file systems and the
+shell, all only waiting, used about 4% of the processor each, the cost of
+waiting by checking every 10 ms.
+
+In QEMU, through the shell: every command in the release kernel, wrong
+lines (no disk, unknown disk, a folder for `cat`, a missing file, an
+unknown command), `ls card:` without a card, and the bad SD cards from B6b
+(the memory disk still works, and a card whose file system failed is
+reported as such). In a test build: Ctrl-C stopping a program that never
+gives up the processor (`program spin ended: stopped by its starter`),
+keys typed meanwhile not reaching the next line, and `shell_attacks`, a
+command that tries to read keys, show untagged text, stop, check and start
+programs with every ticket number, read its text and the program list with
+bad addresses and too little room, and use the list after giving it up.
+In the hostile test: a program that crashes at once is started 4 times by
+the keeper, which then gives up.
+
+On the Mac: line editing (backspace, Enter as `\r`, `\n` or both, Ctrl-C,
+the 128-character limit, escape sequences), 200,000 random keys, command
+parsing, the tickets each kind of command gets, and the output filter for
+every byte value.
+
+Broken on purpose, 6 defenses, each in its own copy:
+
+| Defense removed | Caught by |
+|---|---|
+| Reading keys needs the keyboard ticket | `shell_attacks` (exit 4: it read keys with its print ticket) |
+| Stop actually ends the program | Ctrl-C test: `spin` never ended |
+| The keeper gives up after 3 restarts a minute | Hostile test never finished |
+| A text command gets only its print ticket | Line test of the tickets each kind gets |
+| Untagged text loses control codes | Filter test |
+| The keyboard ticket cannot be passed on | Ticket test |
+
+A flood of input: in one QEMU run the kernel took 1 MB in 5 seconds and
+dropped about 850,000 bytes of it in one go, with the shell barely running
+until the flood stopped. Input interrupts arrive as fast as QEMU can send
+them. The shell answered as soon as it ended.
+
+My own mistakes, found and fixed:
+1. `shell_attacks` first expected the program list request to answer two
+   numbers; it answers one, and the second register keeps what the program
+   put there.
+2. Test builds print `SURVIVED` if the kernel lives through its test, and
+   the new shell test build was missing from the list of builds where that
+   is expected.
+3. I changed the flood test from "flood for 3 seconds" to "send 256 KB",
+   because under a full run QEMU took less than the test asked for in 3
+   seconds. My first version hung up by dropping the connection instead of
+   shutting it down; a copy was still open, QEMU takes one connection at a
+   time, and the test's second connection never got through. It looked like
+   a kernel stall until I measured it.
+4. `cargo kernel` used QEMU's default serial setting, where Ctrl-C quits
+   QEMU, so the shell's Ctrl-C would have ended the whole machine. It now
+   reaches MiniOS; Ctrl-A then X leaves QEMU. Checked through a pipe, not a
+   real terminal.
+
+Not tried: a real Pi 3 and a real keyboard.
