@@ -626,3 +626,41 @@ narrowing tickets on request (more kernel code, two programs per request).
   system program itself forbids `unsafe`. Program-side `unsafe` cannot
   weaken the kernel: the kernel already treats every program as hostile.
 
+
+## D89. Each disk gets its own copy of the file-system program (Raza)
+The memory disk stays as the built-in, trusted disk, and the SD card gets a
+second copy of the file-system program. A booby-trapped card can crash only
+the copy reading it. The disk ticket names which disk it reads.
+**Rejected:** one file-system program for both disks (one bad card takes
+both down); the SD card replacing the memory disk (no files without a card).
+
+## D90. The disk ticket covers one data section of the card (Raza)
+The kernel reads the card's partition table (four fixed entries, range
+checks only) and the SD disk ticket covers one data section, never the
+section with the boot files. Block numbers are counted from the start of
+that section and checked against its end. Same idea as folder tickets: hand
+over only what is needed. **Rejected:** the whole card, with the file system
+reading the table (it could read the kernel and boot settings); the boot
+section (kernel and files side by side once writing comes).
+
+## D91. The driver waits by checking, stepping aside, and giving up (Raza)
+Between checks of the card the reading thread lets other threads run, and
+every step has a time limit, after which the read fails with an error. A
+slow or broken card cannot freeze the machine. **Rejected:** spinning (a bad
+card freezes everything); interrupts (more code where kernel bugs live; can
+come later if speed matters).
+
+## D92. The Pi 3's standard SD controller (EMMC) (Raza)
+It follows the published SD host standard, which PC card readers also use,
+so the work carries to B9. Its DMA settings are on the same register page;
+the driver never turns DMA on, and stays in the kernel (D84).
+**Rejected:** Broadcom's own SDHOST controller (little documentation,
+nothing carries over).
+
+## D93. SD details for B6b (Default, agreed by Raza)
+- Modern cards only (SDHC and SDXC, block-addressed). Older cards are
+  refused: one code path.
+- Every answer from the card is treated as untrusted, like disk contents.
+- No block cache in the kernel. If reads are slow, the cache goes in the
+  file-system program.
+- Tests boot QEMU's Pi 3 with good, damaged and missing card images.

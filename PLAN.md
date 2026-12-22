@@ -61,6 +61,18 @@ a starter started ends with it and the memory comes back, and hostile
 programs fail with forged tickets, tickets they never had, too much memory,
 and starting without permission.
 
+## B6b decision brief (decided 2026-12-21: D89 to D93)
+
+Raza took all picks: a copy of the file-system program per disk; the SD
+ticket covers one data section of the card, found by the kernel from the
+partition table; the driver checks, steps aside and gives up after a time
+limit; the standard EMMC controller; modern cards only.
+
+**Done when** a program reads a file from the SD card's data section, cannot
+read the boot section or past the end of its section, a missing, damaged or
+silent card gives errors instead of a crash or a freeze, and the memory
+disk keeps working whatever the card does.
+
 ## B6 decision brief (decided 2026-12-21: D80 to D86)
 
 Raza took all picks: call and wait; folder tickets with the kernel naming
