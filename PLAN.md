@@ -1,7 +1,7 @@
 # MiniOS plan: a security-focused OS on the Raspberry Pi
 
 **Status: confirmed by Raza on 2026-12-19 (D40).** Target: finished by
-2027-01-09, not a hard deadline. **B0 to B4 are done** (2026-12-20). **B5a is done** (2026-12-20). **B5b is done** (2026-12-20). **B6 is done** (2026-12-21: B6a files, B6b the SD card). Next: B7.
+2027-01-09, not a hard deadline. **B0 to B4 are done** (2026-12-20). **B5a is done** (2026-12-20). **B5b is done** (2026-12-20). **B6 is done** (2026-12-21: B6a files, B6b the SD card). Next: B7 (decided 2026-12-22: D94 to D100).
 
 Part 1 (userspace MiniOS: process management, FIFO, Round Robin, CFS, real
 child processes) is complete.
@@ -60,6 +60,20 @@ of its memory, the new one cannot use anything it was not given, everything
 a starter started ends with it and the memory comes back, and hostile
 programs fail with forged tickets, tickets they never had, too much memory,
 and starting without permission.
+
+## B7 decision brief (decided 2026-12-22: D94 to D100)
+
+Raza took all picks: only the shell reads the keyboard; a command gets
+tickets for exactly what was typed; commands stay built into the kernel
+(loading approved programs from the card is a later step); `ps` needs a
+ticket and never sees addresses; Ctrl-C is a hard stop through the child
+ticket, with "ask first, then force" once SD writes exist; a crashed shell
+is restarted at most 3 times a minute.
+
+**Done when** commands typed over the serial port run `ls`, `cat`, `ps`,
+`help` and `echo`; each command can reach only what its line named; no other
+program can read the keyboard; Ctrl-C stops a command that runs forever; and
+a crashing shell comes back, then gives up after its limit.
 
 ## B6b decision brief (decided 2026-12-21: D89 to D93)
 

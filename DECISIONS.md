@@ -670,3 +670,66 @@ nothing carries over).
   treats anything up to 2 GB as an old card. A failed card read is a new
   refusal, "disk failed". The card is set up once, at start; one at a time
   through the driver. 1-bit bus at 25 MHz at most, no retries.
+
+## D94. Only the shell can read the keyboard (Raza)
+Typed keys go only to the holder of a keyboard ticket, which the kernel
+gives to the shell alone. The shell does its own echo and backspace. No
+other program can read what is typed, so no keyloggers.
+**Rejected:** a separate console program serving lines to others (one more
+program and more messages, nothing gained yet); the kernel collecting whole
+lines (line editing in the kernel, against D33).
+
+## D95. A command gets exactly what was typed (Raza)
+The shell opens what the command line names and hands the command a ticket
+for that alone: `cat DOCS/NOTE.TXT` gets that one file, `ls DOCS` that one
+folder. Like a phone's file picker; Capsicum works this way. A command
+cannot go looking for files that were not named.
+**Rejected:** fixed rules per command (more than needed, rules hidden in
+the shell); programs declaring what they want and the user confirming (people
+click yes without reading; needs a declaration format).
+
+## D96. Commands stay built into the kernel for B7 (Raza)
+Nobody can swap a program by editing the card. Loading from the card comes
+later as its own step, only with a check that the program is approved;
+which check (a signature library as a D43 exception, our own signature
+code, or a kernel-held list of SHA-256 fingerprints) is still open.
+**Rejected for now:** unsigned programs from the card (whoever edits the
+card picks what runs, a habit we would have to undo).
+
+## D97. `ps` needs a ticket and never sees addresses (Raza)
+The kernel gives the shell a "list programs" ticket, which the shell passes
+to `ps`. It shows name, state, memory and processor time, never addresses,
+so random placement stays useful.
+**Rejected:** only the shell's own children (hides the file systems); any
+program listing all programs (tells attackers what is running).
+
+## D98. Ctrl-C is a hard stop, by the child ticket (Raza)
+Only the program that started a command can stop it, through the child
+ticket it already holds; the shell does this on Ctrl-C. The command ends at
+once, the kernel frees everything it held, and its own children end with it
+(D76). The "who may stop it" part stays a ticket either way.
+**Rejected:** no stopping (one runaway command freezes the shell); Unix-style
+signals with handlers (any program of the same user may send them, and
+handlers that interrupt mid-step are a known source of holes, such as
+OpenSSH's CVE-2024-6387). **Later:** when SD writes arrive, "ask first, then
+force": a stop request read as an ordinary message, then a hard stop after
+about a second.
+
+## D99. A crashed shell is restarted, within a limit (Raza)
+The kernel starts a fresh shell with fresh tickets, at most 3 times a
+minute, then gives up and says so on the screen. The machine stays usable;
+the limit stops a crash loop.
+**Rejected:** no restart (as for the file system, D86, but without a shell
+the machine is useless); stopping the machine (one shell bug takes all down).
+
+## D100. Shell details for B7 (Default, agreed by Raza)
+- Commands: `ls`, `cat`, `ps`, `help`, and `echo` for testing arguments.
+- A command gets its tickets plus a text line of at most 256 bytes.
+- Typed lines are at most 128 characters; backspace works, other control
+  keys are ignored.
+- The shell replaces the boot echo and the thread demo; the files demo stays
+  in the tests only.
+- The shell gets both disk tickets at boot; paths are written
+  `card:DOCS/NOTE.TXT` and `mem:HELLO.TXT`.
+- Boot tests type commands over QEMU's serial port; a hostile program tries
+  to read the keyboard without the ticket.
