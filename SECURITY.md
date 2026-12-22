@@ -272,6 +272,13 @@ Known gaps:
   hostile.
 - The disk reader has not been run on a damaged disk inside QEMU; it is
   tested on the Mac, where the same code runs.
+- **Kernel stack depth is not measured by any test.** Each kernel thread has
+  32 KB. The test kernel's check thread once ran off its stack (caught by
+  the guard page, so the machine stopped cleanly). The cause was its own
+  lists, which were then moved to the heap. Checked by hand from the
+  compiled frame sizes: the deepest path a program can trigger (starting
+  another program) uses about 7 KB in the release kernel. A test that
+  records each stack's deepest point would catch growth automatically.
 
 ## The GPU and DMA path (D38)
 

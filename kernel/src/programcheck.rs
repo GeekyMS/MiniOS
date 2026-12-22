@@ -82,7 +82,10 @@ fn attack(disk: Ticket) -> (u64, bool) {
     let mut ids = Vec::new();
     let mut all = true;
     let start = |name: &str| Ticket::Start(programs::built_in(name).unwrap_or(u8::MAX));
-    let plain = [
+    // WHY: kept on the heap. As arrays on the stack, in a debug build, the
+    // lists filled most of this thread's 32 KB stack (EXPERIMENTS, B6a).
+    let mut list: Vec<(&str, usize, Vec<Ticket>)> = Vec::new();
+    for name in [
         "read_kernel",
         "write_kernel",
         "run_kernel",
@@ -110,32 +113,25 @@ fn attack(disk: Ticket) -> (u64, bool) {
         "greedy",
         "fuzz",
         "no_tickets",
-    ]
-    .map(|name| (name, LIMIT, Vec::new()));
-    let with_tickets = [
-        ("bad_requests", LIMIT, [Ticket::Print].to_vec()),
-        ("spoof", LIMIT, [Ticket::Print].to_vec()),
-        (
-            "parent",
-            LIMIT,
-            [Ticket::Print, start("child_no_print"), start("child_print")].to_vec(),
-        ),
-        ("orphan_maker", LIMIT, [start("spin")].to_vec()),
-        ("bomb", 4 * LIMIT, [start("bomb")].to_vec()),
-        ("recycler", LIMIT, [start("quiet")].to_vec()),
-        ("fs_attacks", LIMIT, [disk].to_vec()),
-    ];
+    ] {
+        list.push((name, LIMIT, Vec::new()));
+    }
+    list.push(("bad_requests", LIMIT, [Ticket::Print].to_vec()));
+    list.push(("spoof", LIMIT, [Ticket::Print].to_vec()));
+    list.push((
+        "parent",
+        LIMIT,
+        [Ticket::Print, start("child_no_print"), start("child_print")].to_vec(),
+    ));
+    list.push(("orphan_maker", LIMIT, [start("spin")].to_vec()));
+    list.push(("bomb", 4 * LIMIT, [start("bomb")].to_vec()));
+    list.push(("recycler", LIMIT, [start("quiet")].to_vec()));
+    list.push(("fs_attacks", LIMIT, [disk].to_vec()));
     // A server that misbehaves and crashes, and its one caller.
     let point = talk::new_point().unwrap_or(u8::MAX);
-    let talkers = [
-        ("bad_server", LIMIT, [Ticket::Serve(point)].to_vec()),
-        (
-            "stranded",
-            LIMIT,
-            [Ticket::Talk { point, badge: 5 }].to_vec(),
-        ),
-    ];
-    for (name, limit, tickets) in plain.into_iter().chain(with_tickets).chain(talkers) {
+    list.push(("bad_server", LIMIT, [Ticket::Serve(point)].to_vec()));
+    list.push(("stranded", LIMIT, [Ticket::Talk { point, badge: 5 }].to_vec()));
+    for (name, limit, tickets) in list {
         match programs::start(name, limit, &tickets) {
             Ok(Started { id, .. }) => ids.push(id),
             Err(why) => {

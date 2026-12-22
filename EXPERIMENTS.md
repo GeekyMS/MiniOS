@@ -383,7 +383,7 @@ really the third mutation again. Rerun with a build folder per copy (above).
 
 **Tests: 202 passing** (86 core, 43 kernel logic on the Mac, 24 that boot the
 kernel, 11 disk reader, 14 host, 12 simulator-driven, 12 real processes). The
-full suite passed twice after the last change below.
+full suite passed 6 of 7 runs after the last change (the stack fix, below).
 
 The release kernel's demo: the kernel starts the file system with the memory
 disk, then `librarian` with a ticket to the whole disk. The librarian opens
@@ -435,6 +435,34 @@ My own test mistakes, fixed: a folder-loop disk ended early, so it never
 looped; a hand-built program file had parts I meant to be apart touching, and
 headers overlapping its tables.
 
-Not measured this time: the longest wait for the processor during the
-hostile test (B5a's figure). To capture at the next test run.
+### A kernel stack overflow found while measuring
+
+Measuring the longest wait for the processor meant running the hostile test
+over and over, and it failed 2 times in 27: the kernel stopped with "ran
+off a stack". The thread that ran off was the test kernel's own check
+thread, which starts the hostile programs. In a debug build its lists of
+programs and tickets took about 23 KB of its 32 KB stack, and starting a
+program another 7 KB. B6a's new programs, and the ELF loader, tipped it
+over whenever a timer interrupt landed at the deepest point. The guard page
+under the stack caught it, as designed.
+
+Fix: the lists live on the heap. The check function's frame went from about
+14 KB to 3 KB, and about 9 KB of copying helpers went away. The release
+kernel never had this problem: its deepest path a program can trigger is
+about 7 KB. Stack depth is now a known gap in SECURITY.md.
+
+| Kernel | Hostile test runs that crashed |
+|---|---|
+| Before the fix | 2 of 27 |
+| Fixed | 0 of 40 |
+
+The longest any kernel thread waited for the processor during the hostile
+test, over those 40 runs: 30 to 121 ms, median 76 ms (B5a: 40 to 69 ms
+over 8 runs; there are more programs now).
+
+After the fix the full suite passed 6 times out of 7. The one failure was a
+kernel boot test whose output I did not keep. It did not come back in 15
+further runs of the boot tests or in 5 full runs. Seen once, not identified;
+my guess is a time limit hit while about 30 kernels were being rebuilt at
+once, right after the change.
 
