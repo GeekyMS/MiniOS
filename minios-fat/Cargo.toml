@@ -14,3 +14,7 @@ minios-fat = { path = ".", features = ["make"] }
 
 [lints.rust]
 unsafe_code = "forbid"
+
+[[bin]]
+name = "make-card"
+required-features = ["make"]

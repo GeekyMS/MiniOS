@@ -19,8 +19,9 @@ pub enum Ticket {
     /// May send messages to a talking point, each stamped by the kernel
     /// with `badge`, which only the server chose (D81, D87).
     Talk { point: u8, badge: u64 },
-    /// May read the memory disk, a block at a time (D84).
-    Disk,
+    /// May read this disk, a block at a time (D84, D89): 0 the memory
+    /// disk, 1 the SD card's data section (`disk`).
+    Disk(u8),
 }
 
 impl Ticket {
@@ -154,9 +155,12 @@ mod tests {
 
     #[test]
     fn serve_tickets_stay_and_talk_tickets_travel() {
-        let mut t = Tickets::of(&[Ticket::Serve(2), TALK, Ticket::Disk, CHILD]);
+        let mut t = Tickets::of(&[Ticket::Serve(2), TALK, Ticket::Disk(0), CHILD]);
         assert_eq!(t.pass_on(0b1), None, "a point has one server");
-        assert_eq!(t.pass_on(0b110), Some(Tickets::of(&[TALK, Ticket::Disk])));
+        assert_eq!(
+            t.pass_on(0b110),
+            Some(Tickets::of(&[TALK, Ticket::Disk(0)]))
+        );
         assert_eq!(t.served().collect::<Vec<_>>(), [2]);
         assert_eq!(t.give_up(0), None, "serve");
         assert_eq!(t.give_up(3), None, "child");
@@ -164,6 +168,6 @@ mod tests {
         assert_eq!(t.give_up(u64::MAX), None);
         assert_eq!(t.give_up(1), Some(TALK));
         assert_eq!(t.get(1), None);
-        assert_eq!(t.give_up(2), Some(Ticket::Disk));
+        assert_eq!(t.give_up(2), Some(Ticket::Disk(0)));
     }
 }

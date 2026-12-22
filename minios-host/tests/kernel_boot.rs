@@ -113,15 +113,13 @@ impl Qemu {
     }
 
     fn boot_with(machine: &str, kernel: &Path, extra: &[String]) -> Self {
-        let serial = kernel.with_extension(format!("{machine}.serial"));
+        // Each boot its own log, as tests may boot one kernel at once.
+        static NEXT: AtomicU32 = AtomicU32::new(0);
+        let n = NEXT.fetch_add(1, Ordering::Relaxed);
+        let serial = kernel.with_extension(format!("{machine}-{n}.serial"));
         let _ = fs::remove_file(&serial);
         // Socket paths have a small length limit, so not in `target`.
-        static NEXT: AtomicU32 = AtomicU32::new(0);
-        let socket = std::env::temp_dir().join(format!(
-            "minios-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
+        let socket = std::env::temp_dir().join(format!("minios-{}-{n}", std::process::id()));
         let mut child = Command::new("qemu-system-aarch64")
             .args(["-M", machine, "-display", "none", "-monitor", "stdio"])
             .arg("-semihosting")
@@ -244,6 +242,14 @@ impl Drop for Qemu {
     }
 }
 
+/// QEMU arguments that put `image` in the Pi's SD card slot.
+fn sd_card(image: &Path) -> [String; 2] {
+    [
+        "-drive".into(),
+        format!("if=sd,format=raw,file={}", image.display()),
+    ]
+}
+
 /// Boots a kernel that misbehaves on purpose and returns its crash report.
 fn crash_report(features: &str) -> String {
     let k = Kernel::build(&features.replace(',', "-"), &["--features", features]);
@@ -284,6 +290,8 @@ fn the_release_kernel_runs_on_a_pi_3_and_keeps_time() {
         "[reader] SECRET/KEY.TXT: not found from here",
         "program reader ended: exited with code 0",
         "program librarian ended: exited with code 0",
+        // Booted without a card, which is fine (D89).
+        "SD card: not used: no card found",
     ] {
         assert!(q.output().contains(&format!("\r\n{line}\r\n")), "{line}");
     }
@@ -444,10 +452,15 @@ fn hostile_programs_are_ended_and_the_kernel_carries_on() {
     let junk = k.image.with_extension("junk");
     fs::write(&junk, vec![0xaa; 1 << 20]).unwrap();
     let loader = format!("loader,file={},addr=0x2000000,force-raw=on", junk.display());
-    let mut q = Qemu::boot_with("raspi3b", &k.image, &["-device".into(), loader]);
+    let card = k.image.with_extension("card");
+    minios_fat::make::demo_card(&card).unwrap();
+    let mut extra = vec!["-device".into(), loader];
+    extra.extend(sd_card(&card));
+    let mut q = Qemu::boot_with("raspi3b", &k.image, &extra);
     assert_eq!(q.exit_code(), 0, "{}", q.output());
     let output = q.output();
-    assert_eq!(output.matches("ok  ").count(), 9, "{output}");
+    assert_eq!(output.matches("ok  ").count(), 11, "{output}");
+    assert!(output.contains("ok   the SD card's data section is found"));
     assert!(output.contains("ok   a program file with writable code is refused"));
     // A starter's programs end before it does (D76).
     let spin_ended = output.find("program spin ended").unwrap();
@@ -514,6 +527,8 @@ fn hostile_programs_are_ended_and_the_kernel_carries_on() {
         assert_eq!(of(name), [why, why], "{name}");
     }
     assert_eq!(of("registers"), ["exited with code 0"; 4]);
+    // Two at once each round, sharing the card.
+    assert_eq!(of("block_attacks"), ["exited with code 0"; 4]);
     // Started by `orphan_maker`, and ended with it. The other copy of `spin`
     // runs until the end.
     assert_eq!(of("spin"), ["its starter ended"; 2]);
@@ -562,7 +577,7 @@ fn hostile_programs_are_ended_and_the_kernel_carries_on() {
     assert_eq!(naps.count(), 64);
     assert_eq!(
         endings.len(),
-        2 * (expected.len() + 1 + 2 + 1 + 8 + 20) + 8 + 64 + 1,
+        2 * (expected.len() + 1 + 2 + 2 + 1 + 8 + 20) + 8 + 64 + 1,
         "{output}"
     );
 
@@ -777,4 +792,143 @@ fn programs_and_the_disk_reader_forbid_unsafe() {
         2,
         "new unsafe in the runtime"
     );
+}
+
+#[test]
+fn the_sd_card_is_read_and_bad_cards_change_nothing_else() {
+    use minios_fat::make::{self, BOOT_START, CARD_BYTES, DATA_START, FAT32, SECTION};
+    let k = Kernel::build("pi3", &["--release"]);
+    let card_blocks = (CARD_BYTES / 512) as u32;
+    let boot = make::image(SECTION, &[("CONFIG.TXT", b"kernel=kernel8.img\n")]);
+    let data = make::image(SECTION, &[("DOCS/NOTE.TXT", b"on a bad card\n")]);
+    let good = [(FAT32, BOOT_START, SECTION), (FAT32, DATA_START, SECTION)];
+    let mut x: u64 = 0x2545_f491_4f6c_dd1d;
+    let mut random = |bytes: &mut [u8]| {
+        for b in bytes {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            *b = x as u8;
+        }
+    };
+    let mut garbage = data.clone();
+    random(&mut garbage);
+    // A real start block, then damaged tables and folders.
+    let mut damaged = data.clone();
+    random(&mut damaged[512..]);
+    let mut bad_flag = make::partition_table(&good);
+    bad_flag[446 + 16] = 0x12;
+
+    // Name, partition table, data section, card size, lines expected.
+    let reading = "SD card: reading its data section (2048 blocks from block 4096)";
+    let cases: Vec<(&str, [u8; 512], &[u8], u64, Vec<&str>)> = vec![
+        (
+            "old",
+            make::partition_table(&good),
+            &data,
+            1 << 30,
+            vec!["SD card: not used: an old card, before SDHC"],
+        ),
+        (
+            "blank",
+            [0; 512],
+            &data,
+            CARD_BYTES,
+            vec!["SD card: not used: no partition table"],
+        ),
+        (
+            "flag",
+            bad_flag,
+            &data,
+            CARD_BYTES,
+            vec!["SD card: not used: a damaged partition table"],
+        ),
+        (
+            "nodata",
+            make::partition_table(&good[..1]),
+            &data,
+            CARD_BYTES,
+            vec!["SD card: not used: no data section"],
+        ),
+        (
+            "linux",
+            make::partition_table(&[good[0], (0x83, DATA_START, SECTION)]),
+            &data,
+            CARD_BYTES,
+            vec!["SD card: not used: the data section is not FAT32"],
+        ),
+        (
+            "overlap",
+            make::partition_table(&[good[0], (FAT32, BOOT_START + 100, SECTION)]),
+            &data,
+            CARD_BYTES,
+            vec!["SD card: not used: the data section overlaps another"],
+        ),
+        (
+            "outside",
+            make::partition_table(&[good[0], (FAT32, card_blocks - 10, SECTION)]),
+            &data,
+            CARD_BYTES,
+            vec!["SD card: not used: the data section is outside the card"],
+        ),
+        (
+            "garbage",
+            make::partition_table(&good),
+            &garbage,
+            CARD_BYTES,
+            vec![reading, "program librarian ended: exited with code 1"],
+        ),
+        (
+            "damaged",
+            make::partition_table(&good),
+            &damaged,
+            CARD_BYTES,
+            vec![reading],
+        ),
+    ];
+    // One at a time: many QEMUs at once slow the other tests down enough to
+    // fail them.
+    for (name, table, section, size, lines) in &cases {
+        let card = k.image.with_extension(format!("{name}.card"));
+        make::write_card(&card, table, &[(BOOT_START, &boot), (DATA_START, section)]).unwrap();
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&card)
+            .unwrap()
+            .set_len(*size)
+            .unwrap();
+        let q = Qemu::boot_with("raspi3b", &k.image, &sd_card(&card));
+        q.wait_for_output("ready, type something");
+        let output = q.output();
+        // The memory disk works whatever the card does (D89).
+        let memory = "[reader] this note lives in DOCS, the only folder reader was given";
+        for line in lines.iter().chain([&memory]) {
+            assert!(
+                output.contains(&format!("\r\n{line}\r\n")),
+                "{name}: {line}\n{output}"
+            );
+        }
+        assert!(!output.contains("KERNEL"), "{name}\n{output}");
+        // The boot section is never listed.
+        assert!(!output.contains("CONFIG"), "{name}\n{output}");
+    }
+
+    // The demo card: its data section, read through its own file system.
+    let card = k.image.with_extension("demo.card");
+    make::demo_card(&card).unwrap();
+    let q = Qemu::boot_with("raspi3b", &k.image, &sd_card(&card));
+    q.wait_for_output("ready, type something");
+    let output = q.output();
+    for line in [
+        reading,
+        "[librarian] the disk holds: DOCS, SECRET, README.TXT",
+        "[reader] this note lives on the SD card, in DOCS",
+        "[reader] ../SECRET/KEY.TXT: refused, cannot climb out",
+    ] {
+        assert!(
+            output.contains(&format!("\r\n{line}\r\n")),
+            "{line}\n{output}"
+        );
+    }
+    assert!(!output.contains("CONFIG"), "{output}");
 }

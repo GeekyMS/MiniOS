@@ -25,7 +25,8 @@ impl Register {
 
     pub(super) fn write(self, value: u32) {
         // SAFETY: as in `read`. No register this board uses can start DMA or
-        // otherwise change memory.
+        // otherwise change memory: the SD controller's DMA is never turned
+        // on, and its DMA addresses are never named (`emmc`, D84).
         unsafe { write_volatile(self.0 as *mut u32, value) }
     }
 }

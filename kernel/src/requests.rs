@@ -106,6 +106,8 @@ pub enum Refusal {
     NoServer = 8,
     /// An answer with no message waiting for it.
     NoCaller = 9,
+    /// The disk did not deliver the block, or is not there (D91).
+    DiskFailed = 10,
 }
 
 impl Refusal {

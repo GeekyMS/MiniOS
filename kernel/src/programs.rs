@@ -11,6 +11,7 @@ use crate::arch::lock::Lock;
 use crate::arch::programs as images;
 use crate::arch::{self, Context, Stopped};
 use crate::console::println;
+use crate::disk::{self, DiskError};
 use crate::elf::{ElfError, Image};
 use crate::paging::PAGE;
 use crate::requests::{self, MAX_MESSAGE, MAX_WRITE, Refusal, Request};
@@ -24,10 +25,6 @@ const DETAILED: bool = cfg!(debug_assertions) && !cfg!(feature = "test-release-r
 
 /// How often a waiting program checks whether it should stop.
 const CHECK_MS: u64 = 10;
-
-/// The memory disk, built with the kernel (D83, D88).
-static DISK: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/disk.img"));
-const BLOCK: usize = 512;
 
 /// A built-in program: plain assembly code, or a program file written in
 /// Rust that the loader checks before every start (D85).
@@ -60,6 +57,8 @@ static BUILT_IN: &[(&str, Kind)] = &[
     ("bad_server", elf!("bad_server")),
     #[cfg(feature = "test-programs")]
     ("stranded", elf!("stranded")),
+    #[cfg(feature = "test-programs")]
+    ("block_attacks", elf!("block_attacks")),
     #[cfg(any(feature = "test-programs", feature = "test-peek-program"))]
     ("nap", Kind::Flat(images::nap)),
     #[cfg(feature = "test-programs")]
@@ -214,13 +213,13 @@ pub fn start(name: &str, limit: usize, tickets: &[Ticket]) -> Result<Started, St
     launch(number, limit, Tickets::of(tickets), None)
 }
 
-/// Starts the file system program on the memory disk (D33, D84). Returns a
-/// ticket for the whole disk.
-pub fn start_file_system(limit: usize) -> Ticket {
+/// Starts a copy of the file system program on one disk (D33, D84, D89).
+/// Returns a ticket for the whole disk.
+pub fn start_file_system(limit: usize, disk: u8) -> Ticket {
     let Some(point) = talk::new_point() else {
         panic!("no talking point for the file system");
     };
-    let tickets = [Ticket::Serve(point), Ticket::Disk];
+    let tickets = [Ticket::Serve(point), Ticket::Disk(disk)];
     if let Err(why) = start("fs", limit, &tickets) {
         panic!("cannot start the file system: {why:?}");
     }
@@ -578,23 +577,25 @@ impl Program {
         Ok(bytes)
     }
 
-    /// Copies one block of the memory disk into the program (D84).
-    /// Answers 0, and how many blocks there are.
+    /// Copies one block of the disk its ticket names into the program
+    /// (D84, D89). Answers 0, and how many blocks there are.
     fn read_block(&mut self, ticket: u64, block: u64, address: u64) -> Result<(u64, u64), Refusal> {
-        let Some(Ticket::Disk) = self.tickets.get(ticket) else {
+        let Some(Ticket::Disk(which)) = self.tickets.get(ticket) else {
             return Err(Refusal::NoTicket);
         };
-        let blocks = DISK.len() / BLOCK;
-        let start = usize::try_from(block)
-            .ok()
-            .filter(|&b| b < blocks)
-            .ok_or(Refusal::TooBig)?
-            * BLOCK;
-        let bytes = DISK.get(start..start + BLOCK).ok_or(Refusal::TooBig)?;
+        // Checked first, so a bad address costs no trip to the card.
         self.space
-            .write(address, bytes)
+            .check_write(address, disk::BLOCK)
             .map_err(|_| Refusal::BadAddress)?;
-        Ok((0, blocks as u64))
+        let mut bytes = [0; disk::BLOCK];
+        let blocks = disk::read(which, block, &mut bytes).map_err(|e| match e {
+            DiskError::OutOfRange => Refusal::TooBig,
+            DiskError::NoDisk | DiskError::Failed => Refusal::DiskFailed,
+        })?;
+        self.space
+            .write(address, &bytes)
+            .map_err(|_| Refusal::BadAddress)?;
+        Ok((0, blocks))
     }
 
     /// Starts the program a start ticket names, lending it part of this

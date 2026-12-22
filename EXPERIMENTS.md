@@ -466,3 +466,77 @@ further runs of the boot tests or in 5 full runs. Seen once, not identified;
 my guess is a time limit hit while about 30 kernels were being rebuilt at
 once, right after the change.
 
+
+## B6b — the SD card
+
+**Tests: 216 passing** (86 core, 56 kernel logic on the Mac, 25 that boot the
+kernel, 11 disk reader, 14 host, 12 simulator-driven, 12 real processes). The
+first full run failed two tests, for a reason in my own test (mistake 2
+below); after that the suite passed 4 runs in a row, the last 3 after the
+fix.
+
+The release kernel's demo now does the files demo twice: on the memory disk,
+then on the SD card through a second copy of the file system that sees only
+the card's data section.
+
+```
+SD card: reading its data section (2048 blocks from block 4096)
+[librarian] the disk holds: DOCS, SECRET, README.TXT
+[librarian] starting reader with the DOCS folder only
+[reader] NOTE.TXT says:
+[reader] this note lives on the SD card, in DOCS
+[reader] ../SECRET/KEY.TXT: refused, cannot climb out
+[reader] SECRET/KEY.TXT: not found from here
+program reader ended: exited with code 0
+program librarian ended: exited with code 0
+```
+
+The boot section's `CONFIG.TXT` never appears. Without a card the kernel
+says `SD card: not used: no card found` and the memory disk demo is
+unchanged.
+
+Booby-trapped cards in QEMU, each booted on its own: an old (1 GB) card, a
+blank partition table, a damaged entry, no data section, a non-FAT32 data
+section, one overlapping the boot section, one past the end of the card, a
+data section of random bytes, and one with a real start block over random
+folders. Every one gave a plain message or a failed file system, never a
+kernel crash, and the memory disk demo ran unchanged each time.
+
+On the Mac: the driver against a fake card that is missing, old, never
+powers up, goes silent after each of its first 14 commands or in the middle
+of a read, stays busy, answers nonsense, or reports errors, plus 3,000 runs
+where every register reads random; and the partition table check with hand
+cases and 100,000 randomly damaged tables.
+
+`block_attacks`, two copies at once sharing the card, in the hostile test:
+past the end of the section, numbers that would wrap round to the boot
+section, bad addresses, a made-up ticket, and 400 reads checked for
+consistency while the other copy reads.
+
+Broken on purpose, 5 defenses, each in its own copy with its own build
+folder:
+
+| Defense removed | Caught by |
+|---|---|
+| Card reads kept inside the data section | `block_attacks` (exit 4: read one block past the end) |
+| Partition table: data section overlapping another | Partition tests, hand cases and random tables |
+| DMA never turned on | Driver tests ("DMA was turned on") |
+| Time limits on every wait | Driver tests for a silent card and a stuck controller never finished |
+| Old cards refused | Driver test, and the QEMU test with a 1 GB card |
+
+What QEMU confirmed: it treats a card of 2 GB or less as an old card, as
+real cards do, so test images are 4 GB sparse files (3 MB on disk).
+
+My own mistakes, found and fixed:
+1. The fake card reported a timeout for command 0 with no card in the slot.
+   Real controllers, and QEMU, complete it: it expects no answer.
+2. The card boot test first booted all its cards at once. Every boot of one
+   kernel wrote the same log file, so they read each other's output; each
+   boot now has its own. Then, in a full run, the 10 QEMUs at once slowed the
+   Mac enough to fail two other boot tests (a flood test that could send
+   only 64 KB, a hostile test past its time limit). The cards now boot one
+   at a time, which takes about 3 seconds.
+3. My mutation script's time limit stopped cargo but not the hung test it
+   had started; I stopped that process by hand.
+
+Not tried: a real Pi 3 and a real card.

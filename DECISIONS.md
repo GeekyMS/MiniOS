@@ -664,3 +664,9 @@ nothing carries over).
 - No block cache in the kernel. If reads are slow, the cache goes in the
   file-system program.
 - Tests boot QEMU's Pi 3 with good, damaged and missing card images.
+- Details picked while building: the data section is the second entry of
+  the partition table; the first is taken to be the boot section. Card
+  images for tests are 4 GB sparse files, because QEMU, like real cards,
+  treats anything up to 2 GB as an old card. A failed card read is a new
+  refusal, "disk failed". The card is set up once, at start; one at a time
+  through the driver. 1-bit bus at 25 MHz at most, no retries.

@@ -63,6 +63,7 @@ pub const NO_SUCH_TICKET: Refusal = 6;
 pub const NO_ROOM: Refusal = 7;
 pub const NO_SERVER: Refusal = 8;
 pub const NO_CALLER: Refusal = 9;
+pub const DISK_FAILED: Refusal = 10;
 
 fn request(number: u64, a: u64, b: u64, c: u64, d: u64) -> Result<(u64, u64), Refusal> {
     // SAFETY: this request names no memory, or the caller checked it.

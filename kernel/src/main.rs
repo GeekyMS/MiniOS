@@ -29,6 +29,9 @@ mod crash;
 mod demo;
 #[cfg(all(target_os = "none", not(feature = "pi4")))]
 #[forbid(unsafe_code)]
+mod disk;
+#[cfg(all(target_os = "none", not(feature = "pi4")))]
+#[forbid(unsafe_code)]
 mod interrupts;
 #[cfg(target_os = "none")]
 #[forbid(unsafe_code)]
@@ -54,6 +57,9 @@ mod memcheck;
 // Programs, and so their page rules, are Pi 3 only for now (D54).
 #[cfg_attr(feature = "pi4", allow(dead_code))]
 mod paging;
+#[cfg(any(test, all(target_os = "none", not(feature = "pi4"))))]
+#[forbid(unsafe_code)]
+mod partition;
 #[cfg(all(target_os = "none", feature = "test-programs"))]
 #[forbid(unsafe_code)]
 mod programcheck;
@@ -73,6 +79,9 @@ mod ring;
 #[cfg(all(target_os = "none", feature = "qemu-test"))]
 #[forbid(unsafe_code)]
 mod sabotage;
+#[cfg(any(test, all(target_os = "none", not(feature = "pi4"))))]
+#[forbid(unsafe_code)]
+mod sd;
 #[cfg(all(target_os = "none", feature = "test-selfcheck"))]
 #[forbid(unsafe_code)]
 mod selfcheck;

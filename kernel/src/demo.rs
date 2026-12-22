@@ -7,7 +7,7 @@ use crate::arch::timer::uptime_ms;
 use crate::console::println;
 use crate::interrupts::INPUT;
 use crate::tickets::Ticket;
-use crate::{board, programs, threads};
+use crate::{board, disk, programs, threads};
 
 const SECONDS: u64 = 5;
 
@@ -25,13 +25,21 @@ pub fn start() {
         panic!("cannot start the launcher: {why:?}");
     }
     // The librarian gets the whole disk, and hands `reader` one folder.
-    let disk = programs::start_file_system(PROGRAM_LIMIT);
     let Some(reader) = tickets("reader") else {
         panic!("the reader program is missing");
     };
-    let tickets = [Ticket::Print, disk, reader];
-    if let Err(why) = programs::start("librarian", PROGRAM_LIMIT, &tickets) {
-        panic!("cannot start the librarian: {why:?}");
+    librarian(disk::MEMORY, reader);
+    // Then the same on the SD card's data section, with its own copy of the
+    // file system (D89, D90). Without a usable card the rest goes on.
+    match disk::start_card() {
+        Ok(section) => {
+            println!(
+                "SD card: reading its data section ({} blocks from block {})",
+                section.count, section.first
+            );
+            librarian(disk::CARD, reader);
+        }
+        Err(why) => println!("SD card: not used: {why}"),
     }
     // A program that has run and is now waiting in a request: the kernel
     // must not see its memory, even right after serving it.
@@ -66,6 +74,21 @@ pub fn start() {
         if let Err(why) = threads::spawn(name, 0, entry, 0) {
             panic!("cannot start {name}: {why:?}");
         }
+    }
+}
+
+/// Starts the file system on `which` disk and the librarian with it, and
+/// waits for the librarian, so that the two disks' lines do not mix.
+fn librarian(which: u8, reader: Ticket) {
+    let fs = programs::start_file_system(PROGRAM_LIMIT, which);
+    let tickets = [Ticket::Print, fs, reader];
+    match programs::start("librarian", PROGRAM_LIMIT, &tickets) {
+        Ok(started) => {
+            while threads::cpu_ms(started.id).is_some() {
+                threads::sleep_ms(10);
+            }
+        }
+        Err(why) => panic!("cannot start the librarian: {why:?}"),
     }
 }
 

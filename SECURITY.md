@@ -5,12 +5,13 @@ from the start (D31). This file records what we defend against, how, and
 where each defense gets built. Read it before every milestone and update it
 in the same commit as the code.
 
-**Status: B6a done. The kernel runs untrusted programs at EL0, each in its
+**Status: B6 done. The kernel runs untrusted programs at EL0, each in its
 own memory, and survives a set of hostile ones. Programs can do only what
 their tickets allow (D66), and start other programs with part of what they
 hold. The file system is a program like any other (D33), reached by
 messages, and a folder ticket reaches only that folder (D81). The SD card
-comes in B6b.** Nothing here counts as a
+is read by a small kernel driver without DMA, and programs reach only its
+data section, through their own copy of the file system (D89, D90).** Nothing here counts as a
 defense until a test attacks it and the attack fails.
 
 Hardware facts below were written from general knowledge of the boards.
@@ -70,7 +71,8 @@ Status: Planned, Partial, Tested, or Gap (known, not defended).
 | # | Attack | Planned defense | Where | Status |
 |---|---|---|---|---|
 | D-1 | Malicious program file | Strict ELF loader with bounds checks; rejects writable+executable segments; fuzzed on the Mac | B6, B7 | Partial: the loader (D85) is tested on the Mac with an attack per rule and 50,000 damaged files, and in QEMU with a real program made writable and runnable. Only programs built into the kernel go through it until B7 |
-| D-2 | Malicious file system image | Same treatment for the FAT32 parser | B6 | Partial: the reader is tested on the Mac with hand-made traps (chains that loop or leave the disk, lying sizes and headers) and 20,000 damaged disks, and runs outside the kernel. Not yet tried on a damaged disk in QEMU |
+| D-2 | Malicious file system image | Same treatment for the FAT32 parser | B6 | Tested: the reader is tested on the Mac with hand-made traps (chains that loop or leave the disk, lying sizes and headers) and 20,000 damaged disks, and runs outside the kernel. In QEMU, SD cards with damaged partition tables, a random data section and damaged folders change nothing but that card's own file system |
+| D-2b | Malicious or broken SD card | The card's answers are checked, every wait has a time limit, no DMA (D91, D93) | B6 | Partial: the driver is tested on the Mac against a fake card that goes silent, stays busy, reports errors or answers garbage (3,000 random runs); in QEMU with missing and old cards. Real hardware not yet tried |
 | D-3 | Path tricks such as `../` | Paths resolved in one place, relative to what was granted | B6 | Tested: `..`, `.`, a leading `/` and empty parts are refused; from a folder ticket, nothing outside it can be named |
 | D-4 | Tampered or unknown programs | Signed programs (D35) | B7 | Planned |
 | D-5 | Malicious dependency | Dependencies kept minimal, versions locked, each one justified in `DECISIONS.md` | All | Partial: core and kernel have no third-party code (D43) |
@@ -279,6 +281,35 @@ Known gaps:
   compiled frame sizes: the deepest path a program can trigger (starting
   another program) uses about 7 KB in the release kernel. A test that
   records each stack's deepest point would catch growth automatically.
+
+## The SD card (B6b)
+
+Attacked by hostile programs in QEMU (two at once, sharing the card), by
+booby-trapped card images in QEMU, and on the Mac with a fake card. Each
+defense was also removed to see a test fail (see `EXPERIMENTS.md`).
+
+| Attack | Defense |
+|---|---|
+| Reading the boot files, or any block outside the data section | The disk ticket covers the data section only; block numbers count from its start and are checked against its end before the card is asked, so no number wraps round to another section (D90) |
+| A partition table that points the data section at the boot files, past the end of the card, or over another section | Refused; the card is not used, and the memory disk works as before |
+| A card that never answers, stays busy, or stops in the middle of a read | Every wait has a time limit; the read fails and other threads keep running meanwhile (D91) |
+| A card that answers garbage or reports errors | Every answer is checked; the command and data lines are reset and the read fails (D93) |
+| A damaged file system on the card | Read by the card's own copy of the file-system program: at worst that copy fails alone (D89) |
+| Getting the controller to copy memory itself (DMA) | Never turned on: the driver cannot name the DMA address registers, and the DMA bit is cleared both in the driver and where the register is written (D84) |
+| Two programs reading the card at once | One at a time; the other waits, letting other threads run |
+
+Known gaps:
+- **Not tried on real hardware.** QEMU's SD controller is forgiving: real
+  ones need short delays between some register writes, and the clock
+  speed assumed here (at most 250 MHz) has not been checked on a Pi.
+- The board-level guard that clears the DMA bit is not tested by itself:
+  QEMU cannot show whether DMA ran, and the driver never asks for it.
+- Card errors are not retried. One bad read is an error to the program.
+- Nothing stops a program with the card ticket from reading as fast as it
+  can, keeping others waiting for the card. Only the file system holds it.
+- A card swapped while running is not noticed: the kernel keeps the data
+  section it found at start.
+- The card is not checked for tampering (E2) or encrypted (E3).
 
 ## The GPU and DMA path (D38)
 

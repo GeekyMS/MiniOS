@@ -16,7 +16,8 @@ It grew out of an H230 project in two parts:
   memory, kernel threads scheduled by CFS, untrusted programs running in
   their own memory with only the permissions (tickets) they were handed,
   and a file system that runs as an ordinary program, where a ticket for a
-  folder reaches nothing outside it. Next: the SD card. See
+  folder reaches nothing outside it, on a disk built into the kernel and on
+  the SD card. Next: a shell. See
   [PLAN.md](PLAN.md) for the milestones and their status.
 
 ## Layout
@@ -25,7 +26,8 @@ It grew out of an H230 project in two parts:
   kernel. No `unsafe`, no `std`, no third-party code.
 - `minios-host/`: runs the core on a Mac (simulator, real processes, demos).
 - `minios-fat/`: the FAT32 disk reader, used by the file system program and
-  tested on the Mac. No `unsafe`.
+  tested on the Mac. No `unsafe`. It also builds the disk and SD card images
+  for the kernel and the tests.
 - `kernel/`: the bare-metal Raspberry Pi kernel.
 - `user/`: programs that run on MiniOS, written in Rust (the file system,
   demos, and hostile programs for the tests). The kernel's build compiles
@@ -71,8 +73,15 @@ On the Pi 3 it starts a program that starts two more with only the tickets
 each should have (one well-behaved, one that tries to read the kernel and is
 ended). It starts the file system, and a program that holds the whole disk
 gives another a ticket for one folder; that one reads a file in it and
-fails to get out of it. Then it runs threads of different priority for 5
-seconds and echoes what you type. Press Ctrl-C to leave QEMU.
+fails to get out of it. It does the same again on the SD card, through a
+second copy of the file system that sees only the card's data section. Then
+it runs threads of different priority for 5 seconds and echoes what you
+type. Press Ctrl-C to leave QEMU.
+
+A demo card image is made and put in the Pi 3's card slot each time.
+`MINIOS_CARD=none cargo kernel` leaves the slot empty, and
+`MINIOS_CARD=<image> cargo kernel` uses your own image: it must be over
+2 GB, with the files in a FAT32 second partition.
 
 ## Test
 

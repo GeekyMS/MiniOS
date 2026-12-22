@@ -12,3 +12,7 @@ path = "src/main.rs"
 minios-core = { path = "../minios-core" }
 ctrlc = { version = "3.5.2", features = ["termination"] }
 nix = { version = "0.32.0", features = ["signal", "process", "time"] }
+
+[dev-dependencies]
+# Card images for the kernel's SD tests (B6b).
+minios-fat = { path = "../minios-fat", features = ["make"] }

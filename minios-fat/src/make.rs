@@ -149,3 +149,67 @@ fn entry(name: &str, folder: bool, cluster: u32, size: u32) -> [u8; 32] {
     e[28..32].copy_from_slice(&size.to_le_bytes());
     e
 }
+
+/// How big a card image is: above 2 GB, so that it counts as a modern
+/// (SDHC) card, which is all MiniOS reads (D93). Written as a sparse file,
+/// so the empty space takes no room.
+pub const CARD_BYTES: u64 = 4 << 30;
+/// Where the boot and data sections start, in blocks, and their length.
+pub const BOOT_START: u32 = 2048;
+pub const DATA_START: u32 = 4096;
+pub const SECTION: u32 = 2048;
+/// The partition type for FAT32 with block numbers.
+pub const FAT32: u8 = 0x0c;
+
+/// A partition table (MBR) with these entries: type, first block, blocks.
+pub fn partition_table(entries: &[(u8, u32, u32)]) -> [u8; SECTOR] {
+    let mut table = [0; SECTOR];
+    for (i, &(kind, start, count)) in entries.iter().take(4).enumerate() {
+        let at = 446 + 16 * i;
+        table[at + 4] = kind;
+        table[at + 8..at + 12].copy_from_slice(&start.to_le_bytes());
+        table[at + 12..at + 16].copy_from_slice(&count.to_le_bytes());
+    }
+    table[510] = 0x55;
+    table[511] = 0xaa;
+    table
+}
+
+/// Writes a card image: `table` in block 0, then each piece at its block.
+pub fn write_card(
+    path: &std::path::Path,
+    table: &[u8; SECTOR],
+    pieces: &[(u32, &[u8])],
+) -> std::io::Result<()> {
+    use std::io::{Seek, SeekFrom, Write};
+    let mut file = std::fs::File::create(path)?;
+    file.set_len(CARD_BYTES)?;
+    file.write_all(table)?;
+    for &(block, bytes) in pieces {
+        file.seek(SeekFrom::Start(u64::from(block) * SECTOR as u64))?;
+        file.write_all(bytes)?;
+    }
+    Ok(())
+}
+
+/// The demo card: boot files in the first section, the files programs may
+/// read in the second.
+pub fn demo_card(path: &std::path::Path) -> std::io::Result<()> {
+    let boot = image(SECTION, &[("CONFIG.TXT", b"kernel=kernel8.img\n")]);
+    let data = image(
+        SECTION,
+        &[
+            ("README.TXT", b"files on the SD card\n"),
+            (
+                "DOCS/NOTE.TXT",
+                b"this note lives on the SD card, in DOCS\n",
+            ),
+            (
+                "SECRET/KEY.TXT",
+                b"only the whole-card ticket reaches this\n",
+            ),
+        ],
+    );
+    let table = partition_table(&[(FAT32, BOOT_START, SECTION), (FAT32, DATA_START, SECTION)]);
+    write_card(path, &table, &[(BOOT_START, &boot), (DATA_START, &data)])
+}

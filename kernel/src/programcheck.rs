@@ -12,7 +12,7 @@ use crate::console::println;
 use crate::elf::ElfError;
 use crate::programs::{self, StartError, Started};
 use crate::tickets::Ticket;
-use crate::{talk, threads};
+use crate::{disk, talk, threads};
 
 const LIMIT: usize = 256 << 10;
 
@@ -54,7 +54,17 @@ fn run(_: usize) {
         matches!(refused, Err(StartError::BadProgram(ElfError::WritableCode))),
     );
     // Serves every round, so its memory is in use before the first.
-    let disk = programs::start_file_system(LIMIT);
+    let disk = programs::start_file_system(LIMIT, disk::MEMORY);
+    // The test boots with the demo card (D90).
+    let card = disk::start_card();
+    check(
+        "the SD card's data section is found",
+        matches!(card, Ok(s) if s.first == 4096 && s.count == 2048),
+    );
+    check(
+        "the card is looked for only once",
+        disk::start_card().is_err(),
+    );
 
     let (slowest, _) = attack(disk);
     println!("longest wait for the processor: {} ms", slowest / 1000);
@@ -127,6 +137,11 @@ fn attack(disk: Ticket) -> (u64, bool) {
     list.push(("bomb", 4 * LIMIT, [start("bomb")].to_vec()));
     list.push(("recycler", LIMIT, [start("quiet")].to_vec()));
     list.push(("fs_attacks", LIMIT, [disk].to_vec()));
+    // Two at once, so they share the card.
+    for _ in 0..2 {
+        let tickets = [Ticket::Disk(disk::CARD), Ticket::Disk(disk::MEMORY)];
+        list.push(("block_attacks", LIMIT, tickets.to_vec()));
+    }
     // A server that misbehaves and crashes, and its one caller.
     let point = talk::new_point().unwrap_or(u8::MAX);
     list.push(("bad_server", LIMIT, [Ticket::Serve(point)].to_vec()));

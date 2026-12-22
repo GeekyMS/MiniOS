@@ -13,6 +13,7 @@ const PROGRAMS: &[&str] = &[
     "fs_attacks",
     "bad_server",
     "stranded",
+    "block_attacks",
 ];
 
 fn main() {
