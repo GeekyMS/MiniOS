@@ -1,7 +1,7 @@
 # MiniOS plan: a security-focused OS on the Raspberry Pi
 
 **Status: confirmed by Raza on 2026-12-19 (D40).** Target: finished by
-2027-01-09, not a hard deadline. **B0 to B4 are done** (2026-12-20). **B5a is done** (2026-12-20). **B5b is done** (2026-12-20). **B6 is done** (2026-12-21: B6a files, B6b the SD card). **B7 is done** (2026-12-22: the shell, D94 to D100). Next: B8.
+2027-01-09, not a hard deadline. **B0 to B4 are done** (2026-12-20). **B5a is done** (2026-12-20). **B5b is done** (2026-12-20). **B6 is done** (2026-12-21: B6a files, B6b the SD card). **B7 is done** (2026-12-22: the shell, D94 to D100). **B8 decided** (2026-12-23: D101 to D105), building next.
 
 Part 1 (userspace MiniOS: process management, FIFO, Round Robin, CFS, real
 child processes) is complete.
@@ -60,6 +60,21 @@ of its memory, the new one cannot use anything it was not given, everything
 a starter started ends with it and the memory comes back, and hostile
 programs fail with forged tickets, tickets they never had, too much memory,
 and starting without permission.
+
+## B8 decision brief (decided 2026-12-23: D101 to D105)
+
+Raza took the picks: fix the gaps that only lack a test and the ways to hog
+the machine (login, signing, taking tickets back and encrypted storage wait);
+attack with hostile programs, random request chains in QEMU and a review of
+every `unsafe` block; always fix anything that gets a program out or crashes
+the kernel; every tested defense names its test, checked by a test; no real
+hardware yet. A guided fuzzer on the Mac is undecided.
+
+**Done when** every row of `SECURITY.md` is either tested by a named test
+that exists or recorded as a gap; waiting programs are woken instead of
+checking every 10 ms; a server that never answers, a program that prints
+without end, and a flood of input cannot stall the rest; and the new attacks
+have run and their results are in `EXPERIMENTS.md`.
 
 ## B7 decision brief (decided 2026-12-22: D94 to D100)
 

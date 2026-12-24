@@ -747,3 +747,45 @@ the machine is useless); stopping the machine (one shell bug takes all down).
   The files demo moved into the hostile-program tests, and the clock check
   into the thread tests. In `cargo kernel`, Ctrl-C goes to MiniOS and
   Ctrl-A then X leaves QEMU.
+
+## D101. B8 fixes the missing tests and the ways to hog the machine (Raza)
+Fixed in B8: (A) the gaps that only lack a test (one program aiming at
+another's memory, typed keys really wiped, the real shell crashing into its
+restart limit, how deep each kernel stack gets); (B) the ways a program can
+slow everything down (checking every 10 ms instead of being woken, a server
+that never answers, printing without limit, a flood of input starving the
+rest).
+**Rejected for now:** login, signed programs, taking tickets back,
+restarting the file system, encrypted storage. Each is a feature of its
+own and fits better once programs load from a disk (B9). Signing waits
+until a program can come from outside the kernel (D96).
+
+## D102. How B8 attacks (Raza)
+Hand-written hostile programs for each defense; random requests with
+memory inside QEMU (chains of open, pass on, drop, use again, instead of
+one-off requests); and a review of every `unsafe` block and request handler
+read as an attacker would.
+**Undecided:** a guided fuzzer on the Mac (`cargo-fuzz`) for the disk
+reader, the program loader, the request decoder and the line editor. It
+brings third-party tools into the Mac side; Raza is thinking about it.
+
+## D103. What must be fixed and what may be recorded (Raza)
+Always fixed: anything that lets a program read or change what it was not
+given, crash the kernel, or pass for the kernel. Fixed when it takes a few
+days or less: slowdowns and hogging. Recorded openly: anything that needs
+real hardware, and the features left out by D101.
+**Rejected:** fixing everything (no end to it); recording everything (a
+hole that lets a program out would stay open).
+
+## D104. Every tested defense names its test, and a test checks it (Raza)
+Each row of `SECURITY.md` marked tested names the test that attacks it. A
+check fails if a named test does not exist, so a defense cannot stay
+"tested" after its test is gone.
+**Rejected:** keeping it a habit (it has already drifted once: rows were
+updated by hand after tests moved).
+
+## D105. No real hardware in B8 (Raza)
+No Pi is available yet. The gaps that need one (old translations forgotten
+between programs, SD card timing, the real serial speed) stay recorded.
+Raza is setting up a VM on a Windows machine; it can run MiniOS under a
+second emulator, which helps with B9, but it is not a stand-in for a Pi.
