@@ -846,3 +846,57 @@ could still run off its stack).
   test is allowed only where its status is not "Tested".
 - Not changed: while a command runs, the shell still checks for Ctrl-C
   every 20 ms.
+
+# B9: the x86-64 PC
+
+## D110. One kernel for the Pi and the PC (Raza)
+Both stay. Every test runs on both machines, so machine-specific code
+cannot leak into the shared code (D37). B9 is split in three, each with its
+own demo: B9a boots the PC (printing, interrupts, memory, threads), B9b
+runs programs, the shell and the attack suite there, and B9c adds the disk,
+the IOMMU and Secure Boot.
+**Rejected:** moving to the PC and freezing the Pi version (the board is
+still coming, and nothing would catch Pi-only assumptions).
+
+## D111. The PC starts MiniOS through our own UEFI loader (Raza)
+A small loader in Rust, built as a UEFI program, loads the kernel and hands
+it a map of memory. No outside code. In QEMU it runs on edk2, the UEFI
+firmware QEMU ships with.
+**Rejected:** the old Multiboot start (simpler, but old-style and no Secure
+Boot); an existing bootloader (outside code, D43).
+
+## D112. A keyboard and the screen on the PC, in B9 (Raza)
+Besides the serial line, which the tests keep using: a PS/2 keyboard (every
+VM, and many laptops' own keyboards) and text drawn on the screen the
+firmware sets up. Goal: MiniOS usable from a VM's own window. Where the
+font comes from is still open.
+**Rejected for B9:** USB and I2C keyboards (each thousands of lines, and
+USB needs the IOMMU first).
+
+## D113. The PC disk is SATA (AHCI) (Raza)
+Works on real PCs, QEMU, VMware and VirtualBox. Files move from the SD card
+to this disk on the PC.
+**Rejected:** virtio (VMs only), NVMe (most code), no disk.
+
+## D114. The IOMMU is required for devices that copy memory (Raza)
+Without an IOMMU the disk stays off and the kernel says why. With one, each
+device reaches only the memory it was given (the PC version of D38).
+**Rejected:** using it only when present and warning otherwise (a hostile
+or buggy device could then read everything).
+
+## D115. NX, SMEP and SMAP required, CET when present (Raza)
+The kernel refuses to start on a CPU without no-run data pages (NX), without
+blocking the kernel from running program code (SMEP), or without blocking
+it from touching program memory by accident (SMAP). Return-address
+protection (CET shadow stacks) is used when the CPU has it. Whether QEMU's
+CPU has it is to be checked before any test is promised.
+
+## D116. Secure Boot with our own key, last step of B9 (Raza)
+In B9c: the loader is signed with our own key, the key is enrolled in
+QEMU's firmware, and a tampered loader must be refused.
+**Rejected:** leaving it for after B9.
+
+## D117. The VM to try on Windows is open (Raza)
+Raza will try a VM on his Windows machine (VMware is the one he knows; not
+decided). QEMU stays the machine the tests run on; the VM is a check by hand
+at demos, from a disk image and a checklist.

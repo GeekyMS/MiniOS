@@ -61,6 +61,26 @@ a starter started ends with it and the memory comes back, and hostile
 programs fail with forged tickets, tickets they never had, too much memory,
 and starting without permission.
 
+## B9 decision brief (decided 2026-12-28: D110 to D117)
+
+Raza took the picks: one kernel for both machines, tested on both; our own
+UEFI loader; a PS/2 keyboard and text on the screen in B9 so MiniOS can be
+used from a VM's window; a SATA disk; the IOMMU required for devices that
+copy memory; NX, SMEP and SMAP required, CET when present; Secure Boot with
+our own key as the last step. Open: the font for the screen, and which VM
+to try on Windows.
+
+Split: **B9a** boots the PC (printing, interrupts, memory, threads).
+**B9b** runs programs, the shell, the keyboard and the screen. **B9c** adds
+the disk, the IOMMU and Secure Boot.
+
+**Done when** on QEMU's PC MiniOS starts through UEFI, the shell and all
+programs work from the serial line and from the keyboard and screen, and
+the B8 attack suite gets the same results as on the Pi; the disk works only
+through the IOMMU and a device aimed at other memory is blocked; a CPU
+without NX, SMEP or SMAP is refused; a tampered loader is refused under
+Secure Boot; and every test keeps passing on the Pi.
+
 ## B8 decision brief (decided 2026-12-23: D101 to D109)
 
 Raza took the picks: fix the gaps that only lack a test and the ways to hog
