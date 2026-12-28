@@ -93,6 +93,14 @@ impl<const N: usize> Slots<N> {
         }
     }
 
+    /// Whether a thread holds this slot, so its stack is in use.
+    #[cfg(feature = "test-programs")]
+    pub fn slot_in_use(&self, index: usize) -> bool {
+        self.slots
+            .get(index)
+            .is_some_and(|s| matches!(s.state, State::Waiting | State::Running))
+    }
+
     #[cfg(any(test, feature = "test-threads"))]
     pub fn in_use(&self) -> usize {
         self.slots.iter().filter(|s| s.state != State::Free).count()

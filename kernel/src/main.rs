@@ -15,6 +15,9 @@ mod arch;
 #[allow(unsafe_code)]
 mod board;
 
+#[cfg(any(test, all(target_os = "none", not(feature = "pi4"))))]
+#[forbid(unsafe_code)]
+mod allowance;
 #[cfg(target_os = "none")]
 #[forbid(unsafe_code)]
 mod console;
@@ -42,6 +45,9 @@ mod keeper;
 #[cfg(all(target_os = "none", not(feature = "pi4")))]
 #[forbid(unsafe_code)]
 mod keyboard;
+#[cfg(all(target_os = "none", feature = "test-shell"))]
+#[forbid(unsafe_code)]
+mod keyscan;
 #[cfg(target_os = "none")]
 #[forbid(unsafe_code)]
 mod kmain;

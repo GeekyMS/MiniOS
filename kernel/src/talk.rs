@@ -16,6 +16,9 @@ const MAX_POINTS: usize = 16;
 
 pub struct Message {
     pub caller: usize,
+    /// Which of the caller's calls it is, so that an answer that comes too
+    /// late can never be taken for the answer to a later call (D106).
+    pub call: u64,
     /// The number on the ticket it came through, stamped by the kernel.
     pub badge: u64,
     pub bytes: Vec<u8>,
@@ -35,6 +38,7 @@ struct Point {
 
 struct Waiting {
     caller: usize,
+    call: u64,
     thread: ProcId,
     point: u8,
     answer: Option<Answer>,
@@ -43,11 +47,13 @@ struct Waiting {
 struct Talk {
     points: Vec<Point>,
     waiting: Vec<Waiting>,
+    calls: u64,
 }
 
 static TALK: Lock<Talk> = Lock::new(Talk {
     points: Vec::new(),
     waiting: Vec::new(),
+    calls: 0,
 });
 
 /// A new talking point, for the kernel to hand out tickets for.
@@ -65,8 +71,9 @@ pub fn new_point() -> Option<u8> {
     })
 }
 
-/// Queues a message for a point. The caller then waits for `answer_for`.
-pub fn send(point: u8, caller: usize, thread: ProcId, message: Message) -> Result<(), Refusal> {
+/// Queues a message for a point; its `call` is filled in here. The caller
+/// then waits for `answer_for`.
+pub fn send(point: u8, caller: usize, thread: ProcId, mut message: Message) -> Result<(), Refusal> {
     let server = TALK.with(|t| {
         let Some(p) = t.points.get_mut(usize::from(point)) else {
             return Err(Refusal::NoServer);
@@ -77,10 +84,13 @@ pub fn send(point: u8, caller: usize, thread: ProcId, message: Message) -> Resul
         if p.queue.try_reserve(1).is_err() || t.waiting.try_reserve(1).is_err() {
             return Err(Refusal::NoMemory);
         }
+        t.calls = t.calls.wrapping_add(1);
+        message.call = t.calls;
         p.queue.push_back(message);
         let server = p.server;
         t.waiting.push(Waiting {
             caller,
+            call: t.calls,
             thread,
             point,
             answer: None,
@@ -114,13 +124,13 @@ pub fn take(point: u8, server: ProcId) -> Option<Message> {
     })
 }
 
-/// Gives `caller` its answer, if it is still waiting.
-pub fn answer(caller: usize, answer: Answer) {
+/// Gives `caller` its answer to `call`, if it is still waiting for it.
+pub fn answer(caller: usize, call: u64, answer: Answer) {
     let thread = TALK.with(|t| {
         let w = t
             .waiting
             .iter_mut()
-            .find(|w| w.caller == caller && w.answer.is_none())?;
+            .find(|w| w.caller == caller && w.call == call && w.answer.is_none())?;
         w.answer = Some(answer);
         Some(w.thread)
     });
@@ -132,7 +142,6 @@ pub fn answer(caller: usize, answer: Answer) {
 /// The program serving a point has ended: everyone waiting on it is told,
 /// instead of waiting forever (D86).
 pub fn close(point: u8) {
-    let mut wake = Vec::new();
     TALK.with(|t| {
         if let Some(p) = t.points.get_mut(usize::from(point)) {
             p.open = false;
@@ -140,16 +149,17 @@ pub fn close(point: u8) {
             // Gives its room back too: a closed point never queues again.
             p.queue = VecDeque::new();
         }
-        let _ = wake.try_reserve(t.waiting.len());
-        for w in t.waiting.iter_mut() {
-            if w.point == point && w.answer.is_none() {
-                w.answer = Some(Err(Refusal::NoServer));
-                wake.push(w.thread);
-            }
-        }
     });
-    // Anyone not woken (no memory for the list) notices within a pause.
-    for thread in wake {
+    // One at a time, so that waking needs no memory and nobody is missed:
+    // a caller is never woken by anything else.
+    while let Some(thread) = TALK.with(|t| {
+        let w = t
+            .waiting
+            .iter_mut()
+            .find(|w| w.point == point && w.answer.is_none())?;
+        w.answer = Some(Err(Refusal::NoServer));
+        Some(w.thread)
+    }) {
         threads::wake(thread);
     }
 }

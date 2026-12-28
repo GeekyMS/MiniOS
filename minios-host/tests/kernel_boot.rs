@@ -356,6 +356,17 @@ fn the_release_kernel_boots_on_a_pi_3_into_the_shell() {
         assert!(ps.contains(name), "{name}\n{ps}");
     }
     assert!(!ps.contains("0x"), "{ps}");
+    // Waiting programs are woken, not checking in a loop (D101): three idle
+    // seconds cost the shell and the file system almost nothing.
+    thread::sleep(Duration::from_secs(3));
+    let later = q.command(&mut keyboard, "ps", "program ps ended");
+    for name in ["fs", "shell"] {
+        let used = cpu_ms(&later, name) - cpu_ms(&ps, name);
+        assert!(
+            used <= 30,
+            "{name} used {used} ms while idle\n{ps}\n{later}"
+        );
+    }
 
     // The firmware (here QEMU's) holds the other cores outside the kernel.
     let pcs = q.core_positions();
@@ -422,9 +433,21 @@ fn a_flood_of_input_cannot_crash_or_stall_the_kernel() {
     }
     let output = q.output();
     assert!(!output.contains("KERNEL"), "crashed");
+    // Input is held in QEMU while the buffer is full, not dropped (D101).
+    assert!(!output.contains("[lost "), "input was dropped");
     // Backspace only moves the cursor back.
     let clean = |b: u8| matches!(b, b'\r' | b'\n' | 0x08 | b' '..=b'~');
     assert!(output.bytes().all(clean), "control codes got out");
+}
+
+/// The processor time `ps` shows for the program called `name`.
+fn cpu_ms(ps: &str, name: &str) -> u64 {
+    let line = ps
+        .lines()
+        .find(|l| l.split_whitespace().nth(2) == Some(name))
+        .unwrap_or_else(|| panic!("no {name} in\n{ps}"));
+    let words: Vec<&str> = line.split_whitespace().collect();
+    words[words.len() - 2].parse().unwrap()
 }
 
 /// The shell stops a command on Ctrl-C (D98), and a command cannot reach
@@ -462,7 +485,61 @@ fn ctrl_c_stops_a_command_and_commands_cannot_reach_the_keyboard() {
     // Nothing it started is left running.
     let ps = q.command(&mut keyboard, "ps", "program ps ended");
     assert!(!ps.contains("spin") && !ps.contains("attacks"), "{ps}");
+
+    // Test builds without a card serve `card:` with a file system that
+    // never answers. The shell gives up after 5 s and carries on (D106).
+    let start = Instant::now();
+    let stuck = q.command(&mut keyboard, "ls card:", PROMPT);
+    assert!(
+        stuck.contains("ls: that disk's file system did not answer in time"),
+        "{stuck}"
+    );
+    assert!(start.elapsed() >= Duration::from_secs(5), "{stuck}");
+    let echo = q.command(&mut keyboard, "echo still here", "program echo ended");
+    assert!(echo.contains("[echo] still here"), "{echo}");
     assert!(!q.output().contains("KERNEL"), "{}", q.output());
+}
+
+/// What is typed may be a password: once the shell drops a line, no copy
+/// of it is left anywhere in memory (D94). The test kernel scans all memory
+/// in use for the marker `PW7351QX`.
+#[test]
+fn a_dropped_line_leaves_no_copy_in_memory() {
+    let k = Kernel::build("shell", &["--features", "test-shell"]);
+    let q = Qemu::boot("raspi3b", &k.image);
+    q.wait_for_output(PROMPT);
+    q.wait_for_output("key scan: clean");
+    let mut keyboard = q.keyboard();
+    let before = q.output().len();
+    keyboard.write_all(b"PW7351QX").unwrap();
+    // Found while it is still on the line: the scan can see it.
+    q.wait_for_output_after(before, "key scan: found in program memory");
+    let typed = q.output().len();
+    keyboard.write_all(b"\x03").unwrap();
+    q.wait_for_output_after(typed, "key scan: clean");
+}
+
+/// The real shell, started without its keyboard ticket, ends at once. The
+/// kernel starts it again three times, then gives up (D99).
+#[test]
+fn the_real_shell_is_restarted_three_times_then_given_up_on() {
+    let k = Kernel::build("shell-restart", &["--features", "test-shell-restart"]);
+    let q = Qemu::boot("raspi3b", &k.image);
+    q.wait_for_output("shell ended 3 times within a minute: not starting it again");
+    let output = q.output();
+    assert_eq!(
+        output.matches("starting a fresh shell").count(),
+        3,
+        "{output}"
+    );
+    assert_eq!(
+        output
+            .matches("program shell ended: exited with code 1")
+            .count(),
+        4,
+        "{output}"
+    );
+    assert!(!output.contains("KERNEL"), "{output}");
 }
 
 /// Checks that each misbehaviour gets the report it should.
@@ -573,7 +650,7 @@ fn hostile_programs_are_ended_and_the_kernel_carries_on() {
     let mut q = Qemu::boot_with("raspi3b", &k.image, &extra);
     assert_eq!(q.exit_code(), 0, "{}", q.output());
     let output = q.output();
-    assert_eq!(output.matches("ok  ").count(), 12, "{output}");
+    assert_eq!(output.matches("ok  ").count(), 18, "{output}");
     assert!(
         output
             .contains("ok   a program that keeps crashing is restarted 3 times, then given up on")
@@ -600,12 +677,44 @@ fn hostile_programs_are_ended_and_the_kernel_carries_on() {
     let crashed = output.split("\r\n").any(|l| l.starts_with("KERNEL"));
     assert!(!crashed, "{output}");
 
-    // How each program ended, without the debug details.
-    let endings: Vec<(&str, &str)> = output
+    // How each program ended, without the debug details: before the B8
+    // checks, whose random chains start a varying number of programs, and
+    // in them.
+    let ending = |l: &'static str| {
+        let (name, why) = l.strip_prefix("program ")?.split_once(" ended: ")?;
+        Some((name, why.split(" (at ").next().unwrap()))
+    };
+    let b8 = output.find("chains seed:").expect("no B8 checks");
+    let output: &'static str = output.leak();
+    let endings: Vec<(&str, &str)> = output[..b8].split("\r\n").filter_map(ending).collect();
+    let b8_endings: Vec<(&str, &str)> = output[b8..].split("\r\n").filter_map(ending).collect();
+    assert!(
+        b8_endings.contains(&("chains", "exited with code 0")),
+        "{output}"
+    );
+    let before_chains: Vec<(&str, &str)> = output[..b8]
+        .rsplit_once("program memory is wiped")
+        .unwrap()
+        .1
         .split("\r\n")
-        .filter_map(|l| l.strip_prefix("program ")?.split_once(" ended: "))
-        .map(|(name, why)| (name, why.split(" (at ").next().unwrap()))
+        .filter_map(ending)
         .collect();
+    let mut expected_b8 = vec![
+        ("patient", "exited with code 0"),
+        ("late_server", "exited with code 0"),
+        ("hello", "exited with code 0"),
+        ("chatty", "exited with code 0"),
+        ("sleeper", "its starter ended"),
+        ("deserter", "exited with code 0"),
+        ("peek", "touched memory that is not its own"),
+        ("peek", "touched memory that is not its own"),
+        ("peek", "touched memory that is not its own"),
+        ("secret", "exited with code 0"),
+    ];
+    let mut got = before_chains.clone();
+    got.sort();
+    expected_b8.sort();
+    assert_eq!(got, expected_b8, "{output}");
     let forbidden = "used a forbidden instruction";
     // Two rounds of attacks, then four starts by the keeper (D99).
     assert_eq!(
@@ -714,7 +823,7 @@ fn hostile_programs_are_ended_and_the_kernel_carries_on() {
     // and the keeper's read_kernel.
     assert_eq!(
         endings.len(),
-        2 * (expected.len() + 1 + 2 + 2 + 1 + 8 + 20) + 8 + 64 + 1 + 2 + 6,
+        2 * (expected.len() + 1 + 2 + 2 + 1 + 8 + 20) + 8 + 64 + 1 + 2 + 6 + expected_b8.len(),
         "{output}"
     );
 
@@ -750,7 +859,7 @@ fn no_new_unsafe_has_crept_in() {
     let expected = [
         ("arch/lock.rs", 2),
         ("arch/mod.rs", 12),
-        ("arch/memory.rs", 13),
+        ("arch/memory.rs", 14),
         ("arch/programs.rs", 2),
         ("arch/timer.rs", 3),
         ("board/mmio.rs", 2),

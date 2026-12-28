@@ -18,8 +18,11 @@ It grew out of an H230 project in two parts:
   and a file system that runs as an ordinary program, where a ticket for a
   folder reaches nothing outside it, on a disk built into the kernel and on
   the SD card, and a shell that gives each command only what its line
-  names. Next: attacking and hardening all of it (B8). See
-  [PLAN.md](PLAN.md) for the milestones and their status.
+  names. All of it has been attacked again and hardened (B8): waiting costs
+  nothing, a server that never answers or a program that prints without
+  end cannot stall the rest, and every defense in SECURITY.md names the
+  test that attacks it. Next: the x86-64 PC (B9). See [PLAN.md](PLAN.md)
+  for the milestones and their status.
 
 ## Layout
 

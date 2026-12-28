@@ -633,3 +633,106 @@ My own mistakes, found and fixed:
    real terminal.
 
 Not tried: a real Pi 3 and a real keyboard.
+
+## B8 — attack and harden
+
+**Tests: 241 passing** (86 core, 65 kernel logic on the Mac, 28 that boot
+the kernel, 11 shell line editing, 11 disk reader, 14 host, 12
+simulator-driven, 12 real processes, 2 that check `SECURITY.md`).
+
+The release kernel, booted with the demo card. The two `ps` are three idle
+seconds apart: the file systems used nothing in between, and the shell
+only what it took to run `ps`. In B7 the same three programs had each used
+about 600 ms by 14 seconds after boot, from checking every 10 ms.
+
+```
+minios> ps
+[ps]   NO  NAME            STATE     MEMORY       CPU
+[ps]    3  fs              running   256 KB      1 ms
+[ps]    4  fs              running   256 KB      8 ms
+[ps]    5  shell           running  1024 KB     12 ms
+[ps]    8  ps              running   128 KB      0 ms
+program ps ended: exited with code 0
+minios> ps
+[ps]   NO  NAME            STATE     MEMORY       CPU
+[ps]    3  fs              running   256 KB      1 ms
+[ps]    4  fs              running   256 KB      8 ms
+[ps]    5  shell           running  1024 KB     16 ms
+[ps]    9  ps              running   128 KB      5 ms
+program ps ended: exited with code 0
+```
+
+New attacks, all in QEMU:
+- `patient` gives up on `late_server` after 200 ms, then calls again; the
+  server's late answer to the first call is thrown away, and the second
+  call gets its own answer.
+- `chatty` prints 16 KB as fast as it can: it took about 2,050 ms (8 KB at
+  once, then 4 KB a second), and a short program started meanwhile
+  finished in about 40 ms.
+- `peek` aims at `secret`'s memory and stack from its own memory, reading
+  and writing: ended three times, and the secret was unchanged.
+- `deserter` starts `sleeper`, which sleeps for ever, and ends: the sleeper
+  ended with it at once.
+- `chains` makes 4,000 random requests in chains (open, pass on, drop, use
+  again, calls with too little time, starts, stops, waits), checking every
+  answer against a model of its tickets. All matched.
+- In the shell test build, `ls card:` on a file system that never answers:
+  the shell gave up after 5 s and carried on.
+- A test kernel scans all memory in use for a typed marker: found while it
+  was on the line, gone everywhere after Ctrl-C.
+- The real shell, without its keyboard ticket, ended at once four times;
+  the keeper restarted it three times and gave up.
+- A 256 KB flood of input: nothing dropped any more in QEMU, since input
+  now waits in the port while the buffer is full.
+- Deepest kernel stack in the hostile run: about 8 KB of 32 KB.
+
+Reviewed by reading, as an attacker would: every `unsafe` block and every
+request handler. One weakness found and fixed (the key reader cleared
+without checking who it was).
+
+Broken on purpose, 7 defenses, each in its own copy:
+
+| Defense removed | Caught by |
+|---|---|
+| An answer goes only to the call it was for | `FAIL a caller stops waiting when its time is up, and a late answer is thrown away` |
+| Printing is paced | `FAIL a program that prints too much is slowed down, and others still print` |
+| A program's children are woken when it ends | The hostile run stalled; the test failed on its time limit |
+| Keys wake the shell | Typing test: no echo |
+| Input is held while the buffer is full | Flood test: input was dropped |
+| The shell wipes a dropped line | Memory scan: the marker stayed in program memory |
+| A call gives up when its time runs out | `FAIL a caller stops waiting ...` (`patient` got the late answer) |
+
+The stack check found what the hand count in B6a had missed: unoptimized
+test kernels reached 22 to 28 KB of their 32 KB stacks (a program starting
+another goes through the scheduler core's tree code and the heap, and
+unoptimized code gives every small function a big frame). The same test,
+optimized, measures 7 to 8 KB. Raza chose to optimize the test builds
+(D108). The path was found by instrumenting a test kernel (since
+removed).
+
+One full run had `the kernel keeps running while programs attack` fail: the
+check thread waited 1,531 ms for the processor once (the limit is 1 s;
+alone it measures about 40 ms, and in two later full runs about 100 ms).
+That run may have overlapped the Mac sleeping, which QEMU's clock counts
+and the test's does not; an earlier run showed 59 s for the same reason.
+Not proven either way.
+
+My own mistakes, found and fixed:
+1. My first `wake_where` kept a list of 256 thread numbers on the stack,
+   and unoptimized code copied it several times: it alone was the deepest
+   stack in the first measurement. It now wakes one program at a time.
+2. My debugging copy of the return addresses, on the stack, ran a stack
+   into its guard page. The machine stopped cleanly, as designed.
+3. The memory scan printed only when its result changed, starting from
+   "clean", so a clean first scan printed nothing and the test waited for
+   ever.
+4. Two of my first breakages tested the wrong thing: removing the time
+   check from a call also left a subtraction that could go below zero, and
+   the kernel stopped on its overflow check instead. Redone by ignoring the
+   time limit.
+5. The test kernel's waits for its own programs had no limit, so a broken
+   defense hung the run instead of printing FAIL. They now give up after
+   30 s.
+
+Not tried: a real Pi 3, a real keyboard, and a guided fuzzer (undecided,
+D102).

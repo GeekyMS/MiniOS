@@ -14,6 +14,9 @@ pub const OPEN: u8 = 1;
 pub const READ: u8 = 2;
 pub const LIST: u8 = 3;
 
+/// How long a program waits for the file system to answer (D106).
+pub const WAIT_MS: u64 = 5_000;
+
 /// The most bytes one READ answers.
 pub const MAX_READ: usize = 512;
 
@@ -47,7 +50,7 @@ fn ask(
     message: &mut [u8; MAX_MESSAGE],
     length: usize,
 ) -> Result<(usize, Option<u64>), Error> {
-    let (got, given) = call(ticket, message, length).map_err(Error::Kernel)?;
+    let (got, given) = call(ticket, message, length, WAIT_MS).map_err(Error::Kernel)?;
     match message.first() {
         _ if got == 0 => Err(Error::BadAnswer),
         Some(&OK) => Ok((got, given)),

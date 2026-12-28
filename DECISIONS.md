@@ -789,3 +789,60 @@ No Pi is available yet. The gaps that need one (old translations forgotten
 between programs, SD card timing, the real serial speed) stay recorded.
 Raza is setting up a VM on a Windows machine; it can run MiniOS under a
 second emulator, which helps with B9, but it is not a stand-in for a Pi.
+
+## D106. A caller chooses how long it waits for an answer (Raza)
+Every message names how long the caller will wait for its answer, or
+"forever". When the time runs out the caller is told no answer came, and
+a late answer is thrown away. The shell waits a few seconds for the file
+system, then says so and carries on. Fuchsia's calls carry a deadline the
+same way.
+**Rejected:** one fixed limit set by the kernel (cuts off a slow but
+honest server, and the number is a guess); no limit, only stopping the
+stuck program (nothing can stop the shell for the person typing).
+
+## D107. A program that prints too much is slowed down (Raza)
+Each program has a printing allowance that refills over time. Past it,
+the program waits until the allowance has refilled; nothing is dropped,
+and other programs' lines get through in between.
+**Rejected:** dropping the extra (cuts real output such as a long file);
+a cap on all printing over a program's life (a long-running program goes
+silent, and a flooder still prints its whole cap at full speed).
+
+## D108. Test kernels are built with the optimizer on (Raza)
+B8's stack check found that in unoptimized test builds the deepest kernel
+stack reached 22 to 28 KB of its 32 KB (a program starting another goes
+through the scheduler core's tree code and the heap, and unoptimized code
+gives every small function a large frame). With the optimizer on, the same
+test measures 7 to 8 KB. Test kernels and the scheduler core are now built
+at optimization level 1 in development builds; debug checks, overflow
+checks among them, stay on. The stack check then measures code close to
+what runs, and fails if any kernel stack passes half its room.
+**Rejected:** 64 KB stacks for every thread (up to 16 MB of the kernel's
+28 MB, for memory the release kernel does not need); recording a gap and
+loosening the check (it would guard almost nothing, and a test kernel
+could still run off its stack).
+
+## D109. B8 details picked while building (agent, for Raza to check)
+- Waiting: a waiting program sleeps with no time limit and is woken by
+  what it waits for (a message, an answer, its server ending, a program it
+  started ending, being stopped, typed keys). Keys wake the shell from the
+  interrupt handler, which switches threads at most once per interrupt.
+- A call's time limit is a fifth request argument (x4), in ms, `u64::MAX`
+  for ever. A call that runs out is refused with a new refusal, 11, "timed
+  out". Programs' file-system calls wait 5 s.
+- Every call carries a number given by the kernel, and an answer reaches
+  only the call it was for.
+- Printing: 8 KB at once, then 4 KB a second, per program, for both
+  printing and the shell's untagged text.
+- Input: when the 256-byte buffer is full, input interrupts are switched off
+  until the reader makes room; the input waits in the port.
+- The random request chains: 4,000 steps, the seed drawn from the hardware
+  random number generator and printed.
+- Test builds only: a scan of all memory in use for a typed marker (one
+  more `unsafe` block, reading kernel memory by address); a file system
+  that never answers in place of a missing card in shell test builds; a
+  build in which the real shell lacks its keyboard ticket.
+- Every defense table in `SECURITY.md` has a Tests column. A row with no
+  test is allowed only where its status is not "Tested".
+- Not changed: while a command runs, the shell still checks for Ctrl-C
+  every 20 ms.

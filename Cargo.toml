@@ -14,3 +14,13 @@ edition = "2024"
 # (attack A8 in SECURITY.md).
 [profile.release]
 overflow-checks = true
+
+# WHY: the test kernels are development builds. Unoptimized, their kernel
+# stacks ran three times deeper than the optimized code that really runs
+# (22 to 28 KB of 32 KB against 7 to 8 KB), so the stack check measured the
+# wrong thing (D108). Debug checks, overflow checks among them, stay on.
+[profile.dev.package.kernel]
+opt-level = 1
+
+[profile.dev.package.minios-core]
+opt-level = 1

@@ -7,9 +7,10 @@ use core::sync::atomic::{AtomicUsize, Ordering};
 use minios_core::manager::ManagerError;
 use minios_core::process::ProcId;
 
+use crate::allowance::Allowance;
 use crate::arch::lock::Lock;
 use crate::arch::programs as images;
-use crate::arch::timer::uptime_ms;
+use crate::arch::timer::{now_us, uptime_ms};
 use crate::arch::{self, Context, Stopped};
 use crate::console::println;
 use crate::disk::{self, DiskError};
@@ -25,9 +26,6 @@ use crate::{keyboard, threads};
 
 /// Release builds say only why a program ended, not where (D52).
 const DETAILED: bool = cfg!(debug_assertions) && !cfg!(feature = "test-release-report");
-
-/// How often a waiting program checks whether it should stop.
-const CHECK_MS: u64 = 10;
 
 /// A built-in program: plain assembly code, or a program file written in
 /// Rust that the loader checks before every start (D85).
@@ -69,6 +67,24 @@ static BUILT_IN: &[(&str, Kind)] = &[
     ("echo", elf!("echo")),
     #[cfg(feature = "test-shell")]
     ("shell_attacks", elf!("shell_attacks")),
+    #[cfg(feature = "test-shell")]
+    ("deaf_server", elf!("deaf_server")),
+    #[cfg(feature = "test-programs")]
+    ("late_server", elf!("late_server")),
+    #[cfg(feature = "test-programs")]
+    ("patient", elf!("patient")),
+    #[cfg(feature = "test-programs")]
+    ("chatty", elf!("chatty")),
+    #[cfg(feature = "test-programs")]
+    ("secret", elf!("secret")),
+    #[cfg(feature = "test-programs")]
+    ("peek", elf!("peek")),
+    #[cfg(feature = "test-programs")]
+    ("chains", elf!("chains")),
+    #[cfg(feature = "test-programs")]
+    ("sleeper", elf!("sleeper")),
+    #[cfg(feature = "test-programs")]
+    ("deserter", elf!("deserter")),
     #[cfg(any(feature = "test-programs", feature = "test-peek-program"))]
     ("nap", Kind::Flat(images::nap)),
     #[cfg(feature = "test-programs")]
@@ -157,8 +173,8 @@ pub fn built_in(name: &str) -> Option<u8> {
 }
 
 /// How a program ended, as its starter learns it (D77).
-#[derive(Debug, Clone, Copy)]
-enum Outcome {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Outcome {
     Exited(u64),
     Failed,
     Stopped,
@@ -191,9 +207,11 @@ struct Program {
     tickets: Tickets,
     /// Its kernel thread, once running.
     thread: Option<ProcId>,
-    /// The talking point and caller of the last message it received and has
-    /// not answered yet.
-    held: Option<(u8, usize)>,
+    /// The talking point, caller and call of the last message it received
+    /// and has not answered yet.
+    held: Option<(u8, usize, u64)>,
+    /// How much it may still print before it has to wait (D107).
+    allowance: Allowance,
     /// The line of text it was started with (D100).
     text: Vec<u8>,
 }
@@ -245,6 +263,55 @@ pub fn start_with(
         .map_err(|_| no_memory())?;
     copy.extend_from_slice(text.get(..MAX_TEXT).unwrap_or(text));
     launch(number, limit, Tickets::of(tickets), None, copy)
+}
+
+/// The starter the kernel's own checks stand for, when they want to learn
+/// how a program ended. No program has this key.
+#[cfg(feature = "test-programs")]
+const CHECKS: usize = usize::MAX;
+
+/// Like `start_with`, for the kernel's checks: `ended` then says how it
+/// ended.
+#[cfg(feature = "test-programs")]
+pub fn start_watched(
+    name: &str,
+    limit: usize,
+    tickets: &[Ticket],
+    text: &[u8],
+) -> Result<Started, StartError> {
+    let number = built_in(name).ok_or(StartError::NoSuchProgram)?;
+    launch(
+        number,
+        limit,
+        Tickets::of(tickets),
+        Some(CHECKS),
+        text.to_vec(),
+    )
+}
+
+/// Whether a program of this name is running.
+#[cfg(feature = "test-programs")]
+pub fn is_running(name: &str) -> bool {
+    RECORDS.with(|r| r.iter().any(|x| x.name == name && x.outcome.is_none()))
+}
+
+/// Waits up to `ms` for a program `start_watched` started, and says how it
+/// ended, or `None` if it has not.
+#[cfg(feature = "test-programs")]
+pub fn ended_within(started: &Started, ms: u64) -> Option<Outcome> {
+    let until = uptime_ms().saturating_add(ms);
+    loop {
+        let outcome = RECORDS.with(|r| {
+            let at = r
+                .iter()
+                .position(|x| x.key == started.key && x.outcome.is_some())?;
+            r.swap_remove(at).outcome
+        });
+        if outcome.is_some() || uptime_ms() >= until {
+            return outcome;
+        }
+        threads::sleep_ms(10);
+    }
 }
 
 /// Starts a copy of the file system program on one disk (D33, D84, D89).
@@ -302,6 +369,7 @@ fn launch(
         tickets,
         thread: None,
         held: None,
+        allowance: Allowance::new(),
         text,
     };
     let waiting = WAITING.with(|w| {
@@ -347,6 +415,12 @@ fn run(key: usize) {
         return;
     };
     program.thread = threads::current();
+    // Before it can wait for anything, so that whoever ends it can wake it.
+    RECORDS.with(|r| {
+        if let Some(x) = r.iter_mut().find(|x| x.key == key) {
+            x.thread = program.thread;
+        }
+    });
     let ending = program.run();
 
     // Whoever waits on a point it served is told, and its own message, if
@@ -363,11 +437,13 @@ fn run(key: usize) {
             x.must_end = true;
         }
     });
+    wake_where(|x| x.starter == Some(key));
+    // Each one wakes this thread as it ends.
     while RECORDS.with(|r| {
         r.iter()
             .any(|x| x.starter == Some(key) && x.outcome.is_none())
     }) {
-        threads::sleep_ms(CHECK_MS);
+        threads::pause(threads::FOREVER);
     }
     RECORDS.with(|r| r.retain(|x| x.starter != Some(key)));
 
@@ -380,10 +456,51 @@ fn run(key: usize) {
         Ending::Stopped { .. } => Outcome::Stopped,
     };
     // Its starter learns how it ended. The kernel does not wait.
-    RECORDS.with(|r| match r.iter_mut().find(|x| x.key == key) {
-        Some(x) if x.starter.is_some() => x.outcome = Some(outcome),
-        _ => r.retain(|x| x.key != key),
+    let starter = RECORDS.with(|r| match r.iter_mut().find(|x| x.key == key) {
+        Some(x) if x.starter.is_some() => {
+            x.outcome = Some(outcome);
+            x.starter
+        }
+        _ => {
+            r.retain(|x| x.key != key);
+            None
+        }
     });
+    if let Some(starter) = starter {
+        wake_where(|x| x.key == starter);
+    }
+}
+
+/// Wakes the threads of the running programs `pick` chooses, so that they
+/// notice what changed. Outside the lock, since waking may switch threads.
+fn wake_where(pick: impl Fn(&Record) -> bool) {
+    // WHY: one at a time, in order of key, so that waking needs neither
+    // memory nor a list on the stack, and nobody is skipped if the list
+    // changes meanwhile. A missed wake would leave a program waiting for
+    // ever.
+    let mut after = None;
+    while let Some((key, thread)) = RECORDS.with(|r| {
+        r.iter()
+            .filter(|x| x.outcome.is_none() && after.is_none_or(|a| x.key > a) && pick(x))
+            .min_by_key(|x| x.key)
+            .map(|x| (x.key, x.thread))
+    }) {
+        after = Some(key);
+        if let Some(thread) = thread {
+            threads::wake(thread);
+        }
+    }
+}
+
+/// Waits until `until_us` of uptime, or until it must end.
+fn wait_until(key: usize, until_us: u64) {
+    loop {
+        let now = now_us();
+        if now >= until_us || must_end(key) {
+            return;
+        }
+        threads::pause((until_us - now).div_ceil(1000));
+    }
 }
 
 fn must_end(key: usize) -> bool {
@@ -443,7 +560,7 @@ impl Program {
                 Stopped::Request => {}
             }
             let x = &self.context.x;
-            let request = requests::decode(x[8], [x[0], x[1], x[2], x[3]]);
+            let request = requests::decode(x[8], [x[0], x[1], x[2], x[3], x[4]]);
             let answer = match request {
                 Ok(Request::Exit(code)) => return Ending::Exited(code),
                 Ok(request) => self.serve(request),
@@ -475,13 +592,7 @@ impl Program {
                 one(0)
             }
             Request::Sleep { ms } => {
-                // In steps, so that it notices when it must end.
-                let mut left = ms;
-                while left > 0 && !must_end(self.key) {
-                    let step = left.min(CHECK_MS);
-                    threads::sleep_ms(step);
-                    left -= step;
-                }
+                wait_until(self.key, now_us().saturating_add(ms.saturating_mul(1000)));
                 one(0)
             }
             Request::Grow { pages } => match self.space.grow(pages as usize) {
@@ -500,7 +611,8 @@ impl Program {
                 address,
                 length,
                 room,
-            } => self.call(ticket, address, length as usize, room as usize),
+                ms,
+            } => self.call(ticket, address, length as usize, room as usize, ms),
             Request::Receive {
                 ticket,
                 address,
@@ -581,21 +693,25 @@ impl Program {
         let mut keys = [0; MAX_KEYS];
         let keys = keys.get_mut(..room).ok_or(Refusal::TooBig)?;
         let until = uptime_ms().saturating_add(ms);
-        loop {
+        // Woken when keys arrive, and when it must end.
+        let thread = self.thread.ok_or(Refusal::NoMemory)?;
+        keyboard::wait_for_keys(thread);
+        let n = loop {
             let n = keyboard::take(keys);
-            if n > 0 {
-                let typed = keys.get(..n).unwrap_or_default();
-                let written = self.space.write(address, typed).map_err(bad);
-                // Typed input may be a password: no copy is left behind.
-                keys.fill(0);
-                written?;
-                return Ok(n as u64);
+            let now = uptime_ms();
+            if n > 0 || now >= until || must_end(self.key) {
+                break n;
             }
-            if uptime_ms() >= until || must_end(self.key) {
-                return Ok(0);
-            }
-            threads::sleep_ms(CHECK_MS);
-        }
+            threads::pause(until - now);
+        };
+        keyboard::stop_waiting(thread);
+        let typed = keys.get(..n).unwrap_or_default();
+        let written = self.space.write(address, typed).map_err(bad);
+        // Typed input may be a password: no copy is left behind.
+        keys.fill(0);
+        core::hint::black_box(&keys);
+        written?;
+        Ok(n as u64)
     }
 
     /// Shows the shell's echo and prompt, untagged (D94). Control bytes
@@ -612,6 +728,7 @@ impl Program {
         for byte in text.iter_mut() {
             *byte = requests::shown(*byte);
         }
+        self.pace(length);
         let text = core::str::from_utf8(text).unwrap_or("?");
         crate::console::print(format_args!("{text}"));
         Ok(length as u64)
@@ -629,6 +746,8 @@ impl Program {
                 x.stopped = true;
             }
         });
+        // Its thread may be waiting for something that will never come.
+        wake_where(|x| x.key == key);
         Ok(0)
     }
 
@@ -660,14 +779,16 @@ impl Program {
         Ok(entry.len() as u64)
     }
 
-    /// Sends a message and waits for the answer (D80). Answers its length,
-    /// and the number of a ticket handed over with it, or `u64::MAX`.
+    /// Sends a message and waits up to `ms` for the answer (D80, D106).
+    /// Answers its length, and the number of a ticket handed over with it,
+    /// or `u64::MAX`.
     fn call(
         &mut self,
         ticket: u64,
         address: u64,
         length: usize,
         room: usize,
+        ms: u64,
     ) -> Result<(u64, u64), Refusal> {
         let Some(Ticket::Talk { point, badge }) = self.tickets.get(ticket) else {
             return Err(Refusal::NoTicket);
@@ -679,20 +800,28 @@ impl Program {
         let thread = self.thread.ok_or(Refusal::NoMemory)?;
         let message = Message {
             caller: self.key,
+            call: 0,
             badge,
             bytes,
         };
+        let until = uptime_ms().saturating_add(ms);
         talk::send(point, self.key, thread, message)?;
         let answer = loop {
             if let Some(answer) = talk::answer_for(self.key) {
                 break answer;
             }
-            if must_end(self.key) {
-                // Its own run loop ends it next.
+            let now = uptime_ms();
+            if must_end(self.key) || now >= until {
+                // Its message and any later answer are thrown away. If it
+                // must end, its own run loop ends it next.
                 talk::forget(self.key);
-                return Err(Refusal::NoServer);
+                return Err(match must_end(self.key) {
+                    true => Refusal::NoServer,
+                    false => Refusal::TimedOut,
+                });
             }
-            threads::pause(CHECK_MS);
+            // Woken by the answer, by its server ending, or when it must end.
+            threads::pause(until - now);
         };
         let (bytes, give) = answer?;
         if bytes.len() > room {
@@ -718,20 +847,23 @@ impl Program {
         let bad = |_| Refusal::BadAddress;
         self.space.check_write(address, room).map_err(bad)?;
         // A caller it never answered is not left waiting for ever.
-        if let Some((_, caller)) = self.held.take() {
-            talk::answer(caller, Err(Refusal::NoServer));
+        if let Some((_, caller, call)) = self.held.take() {
+            talk::answer(caller, call, Err(Refusal::NoServer));
         }
         let thread = self.thread.ok_or(Refusal::NoMemory)?;
         loop {
             match talk::take(point, thread) {
-                Some(m) if m.bytes.len() > room => talk::answer(m.caller, Err(Refusal::TooBig)),
+                Some(m) if m.bytes.len() > room => {
+                    talk::answer(m.caller, m.call, Err(Refusal::TooBig));
+                }
                 Some(m) => {
                     self.space.write(address, &m.bytes).map_err(bad)?;
-                    self.held = Some((point, m.caller));
+                    self.held = Some((point, m.caller, m.call));
                     return Ok((m.bytes.len() as u64, m.badge));
                 }
                 None if must_end(self.key) => return Err(Refusal::NoCaller),
-                None => threads::pause(CHECK_MS),
+                // Woken by the next message, or when it must end.
+                None => threads::pause(threads::FOREVER),
             }
         }
     }
@@ -748,12 +880,12 @@ impl Program {
             return Err(Refusal::NoTicket);
         };
         match self.held {
-            Some((held, _)) if held == point => {}
+            Some((held, _, _)) if held == point => {}
             _ => return Err(Refusal::NoCaller),
         }
         let bytes = self.copy_in(address, length)?;
-        if let Some((_, caller)) = self.held.take() {
-            talk::answer(caller, Ok((bytes, give)));
+        if let Some((_, caller, call)) = self.held.take() {
+            talk::answer(caller, call, Ok((bytes, give)));
         }
         Ok(0)
     }
@@ -858,7 +990,16 @@ impl Program {
                 // Its own run loop ends it next.
                 return Ok((2, 0));
             }
-            threads::sleep_ms(CHECK_MS);
+            // Woken when the program ends, or when this one must.
+            threads::pause(threads::FOREVER);
+        }
+    }
+
+    /// Waits until its printing allowance covers `bytes` (D107).
+    fn pace(&mut self, bytes: usize) {
+        let wait = self.allowance.take(now_us(), bytes as u64);
+        if wait > 0 {
+            wait_until(self.key, now_us().saturating_add(wait));
         }
     }
 
@@ -870,6 +1011,7 @@ impl Program {
         self.space
             .read(address, text)
             .map_err(|_| Refusal::BadAddress)?;
+        self.pace(length);
         let shown = length - usize::from(text.last() == Some(&b'\n'));
         let text = text.get_mut(..shown).unwrap_or_default();
         if !text.is_empty() {

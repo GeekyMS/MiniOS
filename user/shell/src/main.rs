@@ -10,7 +10,7 @@ mod line;
 use line::{Commands, Disk, Editor, Key, Kind, Line, Plan, Problem, chosen, plan};
 use minios_user::fs::{self, BAD_PATH, BROKEN_DISK, NOT_A_FOLDER, NOT_FOUND};
 use minios_user::line::Line as Text;
-use minios_user::{self as sys, FOREVER, MAX_TEXT, NO_SERVER, NO_SUCH_TICKET};
+use minios_user::{self as sys, FOREVER, MAX_TEXT, NO_SERVER, NO_SUCH_TICKET, TIMED_OUT};
 
 /// Its tickets, as the kernel hands them over. Its commands' start
 /// tickets come next, then the memory disk, then the SD card if there is
@@ -206,6 +206,7 @@ fn why(e: fs::Error) -> &'static [u8] {
         fs::Error::Fs(BROKEN_DISK) => b"the disk is damaged",
         fs::Error::Kernel(NO_SUCH_TICKET) => b"no such disk here",
         fs::Error::Kernel(NO_SERVER) => b"that disk's file system has ended",
+        fs::Error::Kernel(TIMED_OUT) => b"that disk's file system did not answer in time",
         _ => b"cannot open it",
     }
 }

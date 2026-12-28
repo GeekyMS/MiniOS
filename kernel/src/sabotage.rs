@@ -45,7 +45,8 @@ pub fn run() {
         feature = "test-programs",
         feature = "test-peek-program",
         feature = "test-peek-pool",
-        feature = "test-shell"
+        feature = "test-shell",
+        feature = "test-shell-restart"
     )))]
     crate::console::println!("SURVIVED");
 }

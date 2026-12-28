@@ -1,7 +1,7 @@
 # MiniOS plan: a security-focused OS on the Raspberry Pi
 
 **Status: confirmed by Raza on 2026-12-19 (D40).** Target: finished by
-2027-01-09, not a hard deadline. **B0 to B4 are done** (2026-12-20). **B5a is done** (2026-12-20). **B5b is done** (2026-12-20). **B6 is done** (2026-12-21: B6a files, B6b the SD card). **B7 is done** (2026-12-22: the shell, D94 to D100). **B8 decided** (2026-12-23: D101 to D105), building next.
+2027-01-09, not a hard deadline. **B0 to B4 are done** (2026-12-20). **B5a is done** (2026-12-20). **B5b is done** (2026-12-20). **B6 is done** (2026-12-21: B6a files, B6b the SD card). **B7 is done** (2026-12-22: the shell, D94 to D100). **B8 is done** (2026-12-28: attack and harden, D101 to D109). Next: B9.
 
 Part 1 (userspace MiniOS: process management, FIFO, Round Robin, CFS, real
 child processes) is complete.
@@ -61,7 +61,7 @@ a starter started ends with it and the memory comes back, and hostile
 programs fail with forged tickets, tickets they never had, too much memory,
 and starting without permission.
 
-## B8 decision brief (decided 2026-12-23: D101 to D105)
+## B8 decision brief (decided 2026-12-23: D101 to D109)
 
 Raza took the picks: fix the gaps that only lack a test and the ways to hog
 the machine (login, signing, taking tickets back and encrypted storage wait);

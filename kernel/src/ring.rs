@@ -41,6 +41,13 @@ impl<const N: usize> Ring<N> {
         }
     }
 
+    /// How many more bytes fit. Writer only: the reader can only make it
+    /// larger meanwhile.
+    pub fn room(&self) -> usize {
+        let written = self.written.load(Ordering::Relaxed);
+        N.saturating_sub(written.wrapping_sub(self.read.load(Ordering::Acquire)))
+    }
+
     /// Writer only.
     pub fn count_lost(&self) {
         let lost = self.lost.load(Ordering::Relaxed);
@@ -109,6 +116,18 @@ mod tests {
         }
         assert_eq!(drain(&r), [1, 2, 3, 4]);
         assert_eq!(r.lost(), 1);
+    }
+
+    #[test]
+    fn room_shrinks_as_it_fills_and_grows_as_it_is_read() {
+        let r = Ring::<4>::new();
+        assert_eq!(r.room(), 4);
+        for b in 0..4 {
+            r.push(b);
+        }
+        assert_eq!(r.room(), 0);
+        r.pop();
+        assert_eq!(r.room(), 1);
     }
 
     #[test]

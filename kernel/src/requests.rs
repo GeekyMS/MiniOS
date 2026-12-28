@@ -1,5 +1,5 @@
 //! The requests a program can make, read from its registers: the number in
-//! x8, the arguments in x0 to x3, the answer back in x0 (and x1 for the
+//! x8, the arguments in x0 to x4, the answer back in x0 (and x1 for the
 //! requests with two answers).
 //! Anything that needs permission names the ticket for it (D66).
 use crate::layout::MAX_EXTRA;
@@ -50,12 +50,14 @@ pub enum Request {
         ticket: u64,
     },
     /// Send a message through a talk ticket and wait for the answer, which
-    /// replaces it (D80). `room` is how much the buffer can take.
+    /// replaces it (D80). `room` is how much the buffer can take. Waits at
+    /// most `ms` for the answer, `u64::MAX` for ever (D106).
     Call {
         ticket: u64,
         address: u64,
         length: u64,
         room: u64,
+        ms: u64,
     },
     /// Wait for a message through a serve ticket.
     Receive {
@@ -162,6 +164,8 @@ pub enum Refusal {
     NoCaller = 9,
     /// The disk did not deliver the block, or is not there (D91).
     DiskFailed = 10,
+    /// No answer came within the time the caller gave (D106).
+    TimedOut = 11,
 }
 
 impl Refusal {
@@ -182,8 +186,8 @@ pub fn shown(byte: u8) -> u8 {
     }
 }
 
-pub fn decode(number: u64, arguments: [u64; 4]) -> Result<Request, Refusal> {
-    let [a, b, c, d] = arguments;
+pub fn decode(number: u64, arguments: [u64; 5]) -> Result<Request, Refusal> {
+    let [a, b, c, d, e] = arguments;
     let message = MAX_MESSAGE as u64;
     match number {
         0 => Ok(Request::Exit(a)),
@@ -209,6 +213,7 @@ pub fn decode(number: u64, arguments: [u64; 4]) -> Result<Request, Refusal> {
             address: b,
             length: c,
             room: d.min(message),
+            ms: e,
         }),
         8 => Ok(Request::Receive {
             ticket: a,
@@ -272,41 +277,45 @@ mod tests {
 
     #[test]
     fn requests_decode() {
-        assert_eq!(decode(0, [7, 9, 9, 9]), Ok(Request::Exit(7)));
+        assert_eq!(decode(0, [7, 9, 9, 9, 0]), Ok(Request::Exit(7)));
         let write = Request::Write {
             ticket: 3,
             address: 5,
             length: 1024,
         };
-        assert_eq!(decode(1, [3, 5, 1024, 0]), Ok(write));
-        assert_eq!(decode(2, [1, 1, 1, 0]), Ok(Request::GiveWay));
+        assert_eq!(decode(1, [3, 5, 1024, 0, 0]), Ok(write));
+        assert_eq!(decode(2, [1, 1, 1, 0, 0]), Ok(Request::GiveWay));
         let sleep = Request::Sleep { ms: u64::MAX };
-        assert_eq!(decode(3, [u64::MAX, 0, 0, 0]), Ok(sleep));
-        assert_eq!(decode(4, [256, 0, 0, 0]), Ok(Request::Grow { pages: 256 }));
+        assert_eq!(decode(3, [u64::MAX, 0, 0, 0, 0]), Ok(sleep));
+        assert_eq!(
+            decode(4, [256, 0, 0, 0, 0]),
+            Ok(Request::Grow { pages: 256 })
+        );
         let start = Request::Start {
             ticket: 1,
             limit: 2,
             chosen: 3,
         };
-        assert_eq!(decode(5, [1, 2, 3, 0]), Ok(start));
-        assert_eq!(decode(6, [9, 0, 0, 0]), Ok(Request::Wait { ticket: 9 }));
+        assert_eq!(decode(5, [1, 2, 3, 0, 0]), Ok(start));
+        assert_eq!(decode(6, [9, 0, 0, 0, 0]), Ok(Request::Wait { ticket: 9 }));
     }
 
     #[test]
     fn bad_requests_are_refused() {
         for number in [19, 20, 99, 1 << 32, u64::MAX] {
-            assert_eq!(decode(number, [0, 0, 0, 0]), Err(Refusal::NotARequest));
+            assert_eq!(decode(number, [0, 0, 0, 0, 0]), Err(Refusal::NotARequest));
         }
-        assert_eq!(decode(1, [0, 0, 1025, 0]), Err(Refusal::TooBig));
-        assert_eq!(decode(1, [0, 0, u64::MAX, 0]), Err(Refusal::TooBig));
+        assert_eq!(decode(1, [0, 0, 1025, 0, 0]), Err(Refusal::TooBig));
+        assert_eq!(decode(1, [0, 0, u64::MAX, 0, 0]), Err(Refusal::TooBig));
         for pages in [0, 257, u64::MAX] {
-            assert_eq!(decode(4, [pages, 0, 0, 0]), Err(Refusal::TooBig));
+            assert_eq!(decode(4, [pages, 0, 0, 0, 0]), Err(Refusal::TooBig));
         }
         assert_eq!(Refusal::NotARequest.answer(), u64::MAX);
         assert_eq!(Refusal::NoMemory.answer() as i64, -5);
         assert_eq!(Refusal::NoRoom.answer() as i64, -7);
-        assert_eq!(decode(7, [0, 0, 1025, 0]), Err(Refusal::TooBig));
-        assert_eq!(decode(9, [0, 0, u64::MAX, 0]), Err(Refusal::TooBig));
+        assert_eq!(Refusal::TimedOut.answer() as i64, -11);
+        assert_eq!(decode(7, [0, 0, 1025, 0, 0]), Err(Refusal::TooBig));
+        assert_eq!(decode(9, [0, 0, u64::MAX, 0, 0]), Err(Refusal::TooBig));
     }
 
     #[test]
@@ -316,9 +325,10 @@ mod tests {
             address: 2,
             length: 1024,
             room: 1024,
+            ms: 7,
         };
         assert_eq!(
-            decode(7, [1, 2, 1024, u64::MAX]),
+            decode(7, [1, 2, 1024, u64::MAX, 7]),
             Ok(call),
             "room is capped"
         );
@@ -327,22 +337,22 @@ mod tests {
             address: 2,
             room: 5,
         };
-        assert_eq!(decode(8, [1, 2, 5, 0]), Ok(receive));
+        assert_eq!(decode(8, [1, 2, 5, 0, 0]), Ok(receive));
         let reply = |give| Request::Reply {
             ticket: 1,
             address: 2,
             length: 3,
             give,
         };
-        assert_eq!(decode(9, [1, 2, 3, u64::MAX]), Ok(reply(None)));
-        assert_eq!(decode(9, [1, 2, 3, 0]), Ok(reply(Some(0))));
-        assert_eq!(decode(10, [4, 0, 0, 0]), Ok(Request::Drop { ticket: 4 }));
+        assert_eq!(decode(9, [1, 2, 3, u64::MAX, 0]), Ok(reply(None)));
+        assert_eq!(decode(9, [1, 2, 3, 0, 0]), Ok(reply(Some(0))));
+        assert_eq!(decode(10, [4, 0, 0, 0, 0]), Ok(Request::Drop { ticket: 4 }));
         let read = Request::ReadBlock {
             ticket: 1,
             block: 2,
             address: 3,
         };
-        assert_eq!(decode(11, [1, 2, 3, 0]), Ok(read));
+        assert_eq!(decode(11, [1, 2, 3, 0, 0]), Ok(read));
         assert!(read.answers_twice() && !Request::Drop { ticket: 0 }.answers_twice());
     }
 
@@ -369,31 +379,35 @@ mod tests {
             text,
             length,
         };
-        assert_eq!(decode(12, [1, 2, 3, 0x1234]), Ok(start(0x1234, 0)));
+        assert_eq!(decode(12, [1, 2, 3, 0x1234, 0]), Ok(start(0x1234, 0)));
         let full = 256 << 48 | 0xffff_ffff_ffff;
         assert_eq!(
-            decode(12, [1, 2, 3, full]),
+            decode(12, [1, 2, 3, full, 0]),
             Ok(start(0xffff_ffff_ffff, 256))
         );
         for too_long in [257 << 48, u64::MAX, 1 << 63] {
-            assert_eq!(decode(12, [1, 2, 3, too_long]), Err(Refusal::TooBig));
+            assert_eq!(decode(12, [1, 2, 3, too_long, 0]), Err(Refusal::TooBig));
         }
         let text = Request::Text {
             address: 5,
             room: 256,
         };
-        assert_eq!(decode(13, [5, u64::MAX, 0, 0]), Ok(text), "room is capped");
+        assert_eq!(
+            decode(13, [5, u64::MAX, 0, 0, 0]),
+            Ok(text),
+            "room is capped"
+        );
         let keys = Request::ReadKeys {
             ticket: 1,
             address: 2,
             room: 256,
             ms: u64::MAX,
         };
-        assert_eq!(decode(14, [1, 2, 9999, u64::MAX]), Ok(keys));
-        assert_eq!(decode(15, [1, 2, 1025, 0]), Err(Refusal::TooBig));
-        assert_eq!(decode(16, [4, 0, 0, 0]), Ok(Request::Stop { ticket: 4 }));
+        assert_eq!(decode(14, [1, 2, 9999, u64::MAX, 0]), Ok(keys));
+        assert_eq!(decode(15, [1, 2, 1025, 0, 0]), Err(Refusal::TooBig));
+        assert_eq!(decode(16, [4, 0, 0, 0, 0]), Ok(Request::Stop { ticket: 4 }));
         let check = Request::Check { ticket: 4 };
-        assert_eq!(decode(17, [4, 0, 0, 0]), Ok(check));
+        assert_eq!(decode(17, [4, 0, 0, 0, 0]), Ok(check));
         assert!(check.answers_twice());
         let list = Request::ListPrograms {
             ticket: 1,
@@ -401,6 +415,6 @@ mod tests {
             address: 3,
             room: 64,
         };
-        assert_eq!(decode(18, [1, 2, 3, 1000]), Ok(list));
+        assert_eq!(decode(18, [1, 2, 3, 1000, 0]), Ok(list));
     }
 }

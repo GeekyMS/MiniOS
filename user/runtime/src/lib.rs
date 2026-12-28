@@ -37,7 +37,7 @@ const LIST_PROGRAMS: u64 = 18;
 pub const MAX_TEXT: usize = 256;
 /// The longest description of one program in the list (D97).
 pub const MAX_ENTRY: usize = 64;
-/// Waits for ever, for `read_keys`.
+/// Waits for ever, for `read_keys` and `call`.
 pub const FOREVER: u64 = u64::MAX;
 
 /// What `reply` passes when it hands over no ticket.
@@ -50,8 +50,8 @@ core::arch::global_asm!(
     "bl {start}",
     "minios_request:",
     ".global minios_request",
-    // Arguments in x0 to x3, the request's number in x4.
-    "mov x8, x4",
+    // Arguments in x0 to x4, the request's number in x5.
+    "mov x8, x5",
     "svc #0",
     "ret",
     start = sym begin,
@@ -66,7 +66,7 @@ struct Answer {
 unsafe extern "C" {
     /// SAFETY, for callers: any address passed must be valid for what the
     /// request does with it, as each wrapper below makes sure.
-    fn minios_request(a: u64, b: u64, c: u64, d: u64, number: u64) -> Answer;
+    fn minios_request(a: u64, b: u64, c: u64, d: u64, e: u64, number: u64) -> Answer;
 }
 
 /// Why the kernel refused a request: its refusal number (D67).
@@ -79,10 +79,16 @@ pub const NO_ROOM: Refusal = 7;
 pub const NO_SERVER: Refusal = 8;
 pub const NO_CALLER: Refusal = 9;
 pub const DISK_FAILED: Refusal = 10;
+pub const TIMED_OUT: Refusal = 11;
 
 fn request(number: u64, a: u64, b: u64, c: u64, d: u64) -> Result<(u64, u64), Refusal> {
+    request5(number, [a, b, c, d, 0])
+}
+
+fn request5(number: u64, arguments: [u64; 5]) -> Result<(u64, u64), Refusal> {
+    let [a, b, c, d, e] = arguments;
     // SAFETY: this request names no memory, or the caller checked it.
-    let answer = unsafe { minios_request(a, b, c, d, number) };
+    let answer = unsafe { minios_request(a, b, c, d, e, number) };
     if (answer.first as i64) < 0 {
         Err(answer.first.wrapping_neg())
     } else {
@@ -259,20 +265,25 @@ pub fn list_programs(ticket: u64, index: u64) -> Result<Option<Program>, Refusal
 }
 
 /// Sends the first `length` bytes of `message` through a talk ticket and
-/// waits. The answer replaces the message; returns its length, and the
-/// number of the ticket that came with it, if any (D87).
+/// waits up to `ms` (`FOREVER` for no limit) for the answer (D106). The
+/// answer replaces the message; returns its length, and the number of the
+/// ticket that came with it, if any (D87).
 pub fn call(
     ticket: u64,
     message: &mut [u8],
     length: usize,
+    ms: u64,
 ) -> Result<(usize, Option<u64>), Refusal> {
     let length = length.min(message.len());
-    let (got, given) = request(
+    let (got, given) = request5(
         CALL,
-        ticket,
-        address_mut(message),
-        length as u64,
-        message.len() as u64,
+        [
+            ticket,
+            address_mut(message),
+            length as u64,
+            message.len() as u64,
+            ms,
+        ],
     )?;
     Ok((got as usize, (given != NO_TICKET).then_some(given)))
 }

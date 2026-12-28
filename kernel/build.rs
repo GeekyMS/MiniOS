@@ -21,6 +21,16 @@ const PROGRAMS: &[&str] = &[
     "stranded",
     "block_attacks",
     "shell_attacks",
+    // Hostile, for B8.
+    "late_server",
+    "patient",
+    "chatty",
+    "secret",
+    "peek",
+    "chains",
+    "deaf_server",
+    "sleeper",
+    "deserter",
 ];
 
 fn main() {

@@ -57,8 +57,20 @@ pub fn enable_input() {
     GPPUD.write(0);
     GPPUDCLK0.write(0);
 
-    IMSC.write((1 << 4) | (1 << 6)); // data waiting, or line gone quiet
+    resume_input(); // data waiting, or line gone quiet
     CR.write((1 << 9) | (1 << 8) | 1);
+}
+
+/// Stops the input interrupts, leaving what arrives in the port (or, in
+/// QEMU, with the sender) until `resume_input`.
+#[cfg(not(feature = "pi4"))]
+pub fn hold_input() {
+    IMSC.write(0);
+}
+
+#[cfg(not(feature = "pi4"))]
+pub fn resume_input() {
+    IMSC.write((1 << 4) | (1 << 6));
 }
 
 #[cfg(not(feature = "pi4"))]
@@ -78,12 +90,12 @@ pub enum Received {
     AfterLoss(u8),
 }
 
-/// Hands over what has arrived.
+/// Hands over what has arrived, at most `room` bytes.
 #[cfg(not(feature = "pi4"))]
-pub fn receive(mut take: impl FnMut(Received)) {
+pub fn receive(room: usize, mut take: impl FnMut(Received)) {
     // Bounded, so that constant input cannot keep us in the handler. If some
     // is left the port raises the interrupt again.
-    for _ in 0..32 {
+    for _ in 0..room.min(32) {
         if FR.read() & FR_RX_EMPTY != 0 {
             break;
         }

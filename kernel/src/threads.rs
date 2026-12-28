@@ -47,10 +47,43 @@ impl Processor {
     /// Wipes the stack of an ended thread (D58) and frees its slot.
     fn clean_up(&mut self, slot: usize) {
         if let Some(memory) = self.stacks.get_mut(slot).and_then(Stack::memory) {
+            DEEPEST.fetch_max(depth(memory), Ordering::Relaxed);
             memory.fill(0);
         }
         self.slots.free(slot);
     }
+}
+
+/// The most stack any ended thread used, in bytes.
+static DEEPEST: AtomicUsize = AtomicUsize::new(0);
+
+/// How much of a stack has been used: everything above the lowest word
+/// that is not zero. Stacks start wiped, so this is its deepest point, give
+/// or take a few words that happened to hold zero.
+fn depth(memory: &[usize]) -> usize {
+    let untouched = memory.iter().take_while(|&&w| w == 0).count();
+    (memory.len() - untouched) * size_of::<usize>()
+}
+
+/// The most stack any thread has used so far, in bytes, not counting the
+/// thread that asks.
+#[cfg(feature = "test-programs")]
+pub fn deepest_stack() -> usize {
+    without_interrupts(|| {
+        let live = processor(|p| {
+            let current = p.current;
+            let in_use: alloc::vec::Vec<usize> = (0..THREADS)
+                .filter(|&slot| slot != current && p.slots.slot_in_use(slot))
+                .collect();
+            in_use
+                .into_iter()
+                .filter_map(|slot| p.stacks.get_mut(slot)?.memory().map(|m| depth(m)))
+                .max()
+                .unwrap_or(0)
+        })
+        .unwrap_or(0);
+        live.max(DEEPEST.load(Ordering::Relaxed))
+    })
 }
 
 struct Schedule {
@@ -155,6 +188,27 @@ impl Schedule {
             && self.manager.suspend(id).is_ok()
         {
             *place = Some((id, until, wakeable));
+        }
+    }
+
+    fn wake(&mut self, id: ProcId, now_us: u64) {
+        let paused = self
+            .sleeping
+            .iter_mut()
+            .find(|p| matches!(p, Some((who, _, true)) if *who == id));
+        if let Some(place) = paused {
+            *place = None;
+            if let Err(e) = self.manager.resume(id, now_us / 1000) {
+                panic!("cannot wake thread {id}: {e:?}");
+            }
+        } else if self.manager.record(id).is_some()
+            && !self.woken.contains(&Some(id))
+            && let Some(w) = self.woken.iter_mut().find(|w| w.is_none())
+        {
+            // WHY: only for threads that exist. A thread that ended keeps no
+            // place, so there is always one free for each live thread, and
+            // a wake is never lost for lack of room.
+            *w = Some(id);
         }
     }
 
@@ -334,8 +388,12 @@ pub fn sleep_ms(ms: u64) {
     reschedule(|s, now| s.sleep(now, ms, false));
 }
 
+/// Waits with no time limit, for `pause`.
+pub const FOREVER: u64 = u64::MAX;
+
 /// Pauses the calling thread for up to `ms`, or until another calls `wake`
-/// for it. A `wake` that came first is not lost: this returns at once.
+/// for it. A `wake` that came first is not lost: this returns at once. It
+/// may also return early for an old `wake`, so callers check why they woke.
 pub fn pause(ms: u64) {
     reschedule(|s, now| {
         let Some(id) = s.manager.running() else {
@@ -351,22 +409,24 @@ pub fn pause(ms: u64) {
 
 /// Ends a `pause` early, or makes the thread's next one return at once.
 pub fn wake(id: ProcId) {
-    reschedule(|s, now| {
-        let paused = s
-            .sleeping
-            .iter_mut()
-            .find(|p| matches!(p, Some((who, _, true)) if *who == id));
-        if let Some(place) = paused {
-            *place = None;
-            if let Err(e) = s.manager.resume(id, now / 1000) {
-                panic!("cannot wake thread {id}: {e:?}");
-            }
-        } else if !s.woken.contains(&Some(id))
-            && let Some(w) = s.woken.iter_mut().find(|w| w.is_none())
-        {
-            *w = Some(id);
+    reschedule(|s, now| s.wake(id, now));
+}
+
+/// Like `wake`, for the interrupt handler: the switch, if any, waits for
+/// `switch_if_needed`, so that one interrupt switches threads at most once.
+pub fn wake_from_interrupt(id: ProcId) {
+    let now = now_us();
+    SCHEDULE.with(|s| {
+        if let Some(s) = s.as_mut() {
+            s.wake(id, now);
         }
     });
+}
+
+/// Hands the processor to a thread `wake_from_interrupt` woke, if the idle
+/// loop has it.
+pub fn switch_if_needed() {
+    reschedule(|_, _| {});
 }
 
 /// The thread on the processor, or `None` for the idle loop.

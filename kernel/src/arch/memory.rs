@@ -334,6 +334,42 @@ pub fn program_frame_is_zero(address: usize) -> bool {
     })
 }
 
+/// Shows `look` every byte of memory in use: the kernel's data, its heap,
+/// the frames it has handed out (thread stacks among them) and every
+/// program's memory, until `look` says it found what it wanted. Answers
+/// where. Only for the test that typed keys leave no copy behind.
+#[cfg(feature = "test-shell")]
+pub fn find_in_memory(look: &mut dyn FnMut(u8) -> bool) -> Option<&'static str> {
+    // One page at a time, interrupts paused only meanwhile.
+    let mut kernel_page = |start: usize| {
+        without_interrupts(|| {
+            (start..start + PAGE).any(|address| {
+                // SAFETY: kernel memory, mapped since boot; only read, one
+                // byte at a time, while nothing else runs.
+                // Necessary: nothing safe reads memory by its address.
+                look(unsafe { ptr::with_exposed_provenance::<u8>(address).read_volatile() })
+            })
+        })
+    };
+    let data = ptr::from_ref(&__rodata_end).addr()..ptr::from_ref(&__data_end).addr();
+    if data.step_by(PAGE).any(&mut kernel_page) {
+        return Some("kernel data");
+    }
+    let heap = (&raw const __heap_start).addr();
+    if (heap..heap + HEAP_SIZE).step_by(PAGE).any(&mut kernel_page) {
+        return Some("kernel heap");
+    }
+    if FRAMES.used().any(|frame| kernel_page(KERNEL_BASE + frame)) {
+        return Some("kernel memory");
+    }
+    let found = PROGRAM_FRAMES.used().any(|frame| {
+        through_window(&mut Frame::forge(frame), |bytes| {
+            bytes.iter().any(|&b| look(b))
+        })
+    });
+    found.then_some("program memory")
+}
+
 /// What the kernel's view of program memory should be: the empty table of
 /// `memory.s`, with address-space number 0.
 #[cfg(feature = "test-selfcheck")]

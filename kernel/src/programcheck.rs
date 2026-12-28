@@ -8,9 +8,10 @@ use minios_core::process::ProcId;
 use crate::arch::memory::{self, allocate_program_frame, free_program_frame, with_program_frame};
 use crate::arch::qemu;
 use crate::arch::timer::now_us;
+use crate::board::rng;
 use crate::console::println;
 use crate::elf::ElfError;
-use crate::programs::{self, StartError, Started};
+use crate::programs::{self, Outcome, StartError, Started};
 use crate::tickets::Ticket;
 use crate::{disk, keeper, talk, threads};
 
@@ -98,7 +99,149 @@ fn run(_: usize) {
     );
     check("programs land at different addresses", random_places());
     check("program memory is wiped when freed", wiped_when_freed());
+
+    // B8 (D101 to D107).
+    check(
+        "a caller stops waiting when its time is up, and a late answer is thrown away",
+        late_answers(),
+    );
+    let (chatty_ms, others_ms) = printing();
+    println!("16 KB of printing took {chatty_ms} ms; a short program meanwhile {others_ms} ms");
+    check(
+        "a program that prints too much is slowed down, and others still print",
+        chatty_ms >= 1500 && others_ms < 500,
+    );
+    check(
+        "a program waiting for ever ends at once when its starter ends",
+        deserted(),
+    );
+    check(
+        "a program cannot read or change another program's memory",
+        other_programs_memory(),
+    );
+    check(
+        "random chains of requests are answered as the rules say",
+        chains(disk),
+    );
+    let deepest = threads::deepest_stack();
+    println!("deepest kernel stack: {deepest} bytes of 32768");
+    check(
+        "no kernel stack has used more than half its room",
+        deepest > 0 && deepest <= 16 << 10,
+    );
     qemu::exit(failed)
+}
+
+/// The exit code of a program `start_watched` started, if it exits within
+/// 30 s. A defense that fails may leave it waiting for ever: the check then
+/// fails instead of hanging.
+fn exited(started: &Result<Started, StartError>) -> Option<u64> {
+    ended(started).and_then(|o| match o {
+        Outcome::Exited(code) => Some(code),
+        _ => None,
+    })
+}
+
+fn ended(started: &Result<Started, StartError>) -> Option<Outcome> {
+    programs::ended_within(started.as_ref().ok()?, 30_000)
+}
+
+/// `patient` gives up on `late_server` after 200 ms (D106), then calls
+/// again and must get the second answer, not the late first one.
+fn late_answers() -> bool {
+    let Some(point) = talk::new_point() else {
+        return false;
+    };
+    let server = programs::start_watched("late_server", LIMIT, &[Ticket::Serve(point)], &[]);
+    let begin = now_us();
+    let caller =
+        programs::start_watched("patient", LIMIT, &[Ticket::Talk { point, badge: 0 }], &[]);
+    let caller = exited(&caller);
+    let waited = now_us() - begin;
+    // If the caller failed, the server may wait for ever for its second call.
+    let server = match caller {
+        Some(0) => exited(&server),
+        _ => None,
+    };
+    if caller != Some(0) || server != Some(0) {
+        println!("patient {caller:?}, late_server {server:?}");
+    }
+    caller == Some(0) && server == Some(0) && waited >= 200_000
+}
+
+/// How long `chatty` took to print 16 KB (D107), and how long a short
+/// program that started meanwhile took. Both in ms.
+fn printing() -> (u64, u64) {
+    let begin = now_us();
+    let chatty = programs::start_watched("chatty", LIMIT, &[Ticket::Print], &[]);
+    threads::sleep_ms(100);
+    let other_begin = now_us();
+    let other = programs::start_watched("hello", LIMIT, &[Ticket::Print], &[]);
+    let other_ok = exited(&other) == Some(0);
+    let other_ms = (now_us() - other_begin) / 1000;
+    let chatty_ok = exited(&chatty) == Some(0);
+    let chatty_ms = (now_us() - begin) / 1000;
+    if !chatty_ok || !other_ok {
+        return (0, u64::MAX);
+    }
+    (chatty_ms, other_ms)
+}
+
+/// `deserter` starts `sleeper`, which sleeps for ever, and ends. The
+/// sleeper must be woken to end with it (D76, D101), well within a second.
+fn deserted() -> bool {
+    let sleeper = Ticket::Start(programs::built_in("sleeper").unwrap_or(u8::MAX));
+    let deserter = programs::start_watched("deserter", LIMIT, &[sleeper], &[]);
+    if exited(&deserter) != Some(0) {
+        return false;
+    }
+    let begin = now_us();
+    while programs::is_running("sleeper") {
+        if now_us() - begin > 1_000_000 {
+            return false;
+        }
+        threads::sleep_ms(10);
+    }
+    true
+}
+
+/// `secret` keeps a value at the start of its extra memory. `peek` aims at
+/// that address, and at `secret`'s stack, from its own memory (C1): there
+/// is nothing there for it, so it must be ended, and the secret unchanged.
+fn other_programs_memory() -> bool {
+    let secret = programs::start_watched("secret", LIMIT, &[], &[]);
+    let Ok(place) = secret.as_ref().map(|s| (s.extra, s.stack_top)) else {
+        return false;
+    };
+    // Time for it to put the secret in place.
+    threads::sleep_ms(200);
+    let (extra, stack_top) = place;
+    let mut ended = true;
+    for (how, address) in [(b'r', extra), (b'w', extra), (b'r', stack_top - 16)] {
+        let mut text = Vec::new();
+        text.push(how);
+        text.push(b' ');
+        text.extend_from_slice(alloc::format!("{address:x}").as_bytes());
+        let peek = programs::start_watched("peek", LIMIT, &[Ticket::Print], &text);
+        ended &= self::ended(&peek) == Some(Outcome::Failed);
+    }
+    let secret = exited(&secret);
+    if secret != Some(0) {
+        println!("secret {secret:?}");
+    }
+    ended && secret == Some(0)
+}
+
+/// `chains` (D102), with a random seed, printed so that a failing run can
+/// be repeated.
+fn chains(disk: Ticket) -> bool {
+    let seed = rng::random().unwrap_or(1) % 1_000_000_007;
+    println!("chains seed: {seed}");
+    let quiet = Ticket::Start(programs::built_in("quiet").unwrap_or(u8::MAX));
+    let tickets = [Ticket::Print, disk, quiet, Ticket::Disk(disk::MEMORY)];
+    let text = alloc::format!("{seed}");
+    let run = programs::start_watched("chains", LIMIT, &tickets, text.as_bytes());
+    exited(&run) == Some(0)
 }
 
 /// Starts every hostile program and waits for them to end. Returns the

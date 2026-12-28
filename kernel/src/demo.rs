@@ -55,6 +55,16 @@ pub fn start() {
             None
         }
     };
+    // Test builds without a card get a file system that never answers in
+    // its place, to show that the shell gives up waiting (D106).
+    #[cfg(feature = "test-shell")]
+    let card = card.or_else(|| {
+        let point = crate::talk::new_point()?;
+        programs::start("deaf_server", PROGRAM_LIMIT, &[Ticket::Serve(point)]).ok()?;
+        Some(Ticket::Talk { point, badge: 0 })
+    });
+    #[cfg(feature = "test-shell")]
+    crate::keyscan::start();
     // A program that has run and is now waiting in a request: the kernel
     // must not see its memory, even right after serving it.
     #[cfg(feature = "test-peek-program")]
@@ -87,6 +97,10 @@ pub fn start() {
     // Fresh tickets for every start of the shell (D99).
     let shell_tickets = || {
         let mut list = Vec::from([Ticket::Print, Ticket::Keyboard, Ticket::Programs]);
+        #[cfg(feature = "test-shell-restart")]
+        {
+            list[1] = Ticket::Print;
+        }
         for (name, _) in COMMANDS {
             match programs::built_in(name) {
                 Some(number) => list.push(Ticket::Start(number)),

@@ -19,7 +19,7 @@ pub struct Frame(usize);
 impl Frame {
     /// A handle to a frame someone else owns. Only for tests that check
     /// what is in a frame after it was given back.
-    #[cfg(feature = "test-programs")]
+    #[cfg(any(feature = "test-programs", feature = "test-shell"))]
     pub fn forge(address: usize) -> Self {
         Self(address / FRAME_SIZE)
     }
@@ -98,6 +98,16 @@ impl<const N: usize> Frames<N> {
 
     pub fn free_bytes(&self) -> usize {
         self.free.load(Ordering::Relaxed) * FRAME_SIZE
+    }
+
+    /// The addresses of the frames in use right now.
+    #[cfg(feature = "test-shell")]
+    pub fn used(&self) -> impl Iterator<Item = usize> + '_ {
+        self.state
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| s.load(Ordering::Relaxed) == USED)
+            .map(|(i, _)| i * FRAME_SIZE)
     }
 }
 

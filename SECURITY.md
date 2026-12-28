@@ -5,7 +5,7 @@ from the start (D31). This file records what we defend against, how, and
 where each defense gets built. Read it before every milestone and update it
 in the same commit as the code.
 
-**Status: B7 done. The kernel runs untrusted programs at EL0, each in its
+**Status: B8 done. The kernel runs untrusted programs at EL0, each in its
 own memory, and survives a set of hostile ones. Programs can do only what
 their tickets allow (D66), and start other programs with part of what they
 hold. The file system is a program like any other (D33), reached by
@@ -13,8 +13,11 @@ messages, and a folder ticket reaches only that folder (D81). The SD card
 is read by a small kernel driver without DMA, and programs reach only its
 data section, through their own copy of the file system (D89, D90). The
 shell is the only program that can read the keyboard, and starts each
-command with tickets for exactly what its line names (D94, D95).** Nothing
-here counts as a defense until a test attacks it and the attack fails.
+command with tickets for exactly what its line names (D94, D95). B8
+attacked every defense again, closed the ways to hog the machine, and made
+each defense below name the test that attacks it, checked by a test of its
+own (D104).** Nothing here counts as a defense until a test attacks it and
+the attack fails.
 
 Hardware facts below were written from general knowledge of the boards.
 Check each one against the ARM and Raspberry Pi documentation in the
@@ -39,81 +42,81 @@ milestone that relies on it.
 Status: Planned, Partial, Tested, or Gap (known, not defended).
 
 ### Memory attacks
-| # | Attack | Planned defense | Where | Status |
-|---|---|---|---|---|
-| A1 | Buffer overflow, use-after-free, double free in the kernel | Safe Rust; `unsafe` only in small reviewed modules | All | Partial: `unsafe` only where there is no way without it (D59), all in `arch` and `board`, and counted by a test |
-| A2 | Injecting code and running it | No memory is both writable and executable (W^X) | B3, B5 | Tested for the kernel and for programs (running written memory, the stack, writing code). Program tables are checked against the rule when each program starts |
-| A3 | Tricking the kernel into running user memory | User pages never executable by the kernel (PXN) | B3, B5 | Tested: program memory is not in the kernel's view at all (D68). PXN is also set on every program page and link (checked on the Mac) |
-| A4 | Stack overflow into nearby memory | Unmapped guard page under every stack | B3, B4, B5 | Tested for the kernel, including steps larger than the guard page, and for programs |
-| A5 | Return/jump-oriented programming (reusing existing code) | Reduced by A1 and address randomization. The Pi 3/4 CPUs have no pointer authentication or branch target checks | B5+ | Planned, partial at best |
-| A6 | Guessing addresses | Random program layout (ASLR), seeded by the hardware random number generator | B5 | Tested: code, stack and extra memory at a random page in their own gigabyte, about 27 bits each (D72). The generator's quality is not checked |
-| A7 | Reading leftover data from freed memory | Pages zeroed before they are given to a program | B3, B5 | Tested for the kernel and for programs: wiped when freed, and before first use with junk planted before boot |
-| A8 | Integer overflow in sizes and addresses | Checked arithmetic on anything untrusted; overflow checks on in release builds | All | Partial: time sums in the core saturate (tested); overflow checks on in release |
+| # | Attack | Planned defense | Where | Status | Tests |
+|---|---|---|---|---|---|
+| A1 | Buffer overflow, use-after-free, double free in the kernel | Safe Rust; `unsafe` only in small reviewed modules | All | Partial: `unsafe` only where there is no way without it (D59), all in `arch` and `board`, and counted by a test | `no_new_unsafe_has_crept_in`, `only_the_hardware_modules_may_use_unsafe`, `programs_and_the_disk_reader_forbid_unsafe` |
+| A2 | Injecting code and running it | No memory is both writable and executable (W^X) | B3, B5 | Tested for the kernel and for programs (running written memory, the stack, writing code). Program tables are checked against the rule when each program starts | `the_kernel_cannot_change_its_code_or_run_its_data`, `hostile_programs_are_ended_and_the_kernel_carries_on`, `program_pages_are_never_writable_and_runnable`, `writable_code_is_refused` |
+| A3 | Tricking the kernel into running user memory | User pages never executable by the kernel (PXN) | B3, B5 | Tested: program memory is not in the kernel's view at all (D68). PXN is also set on every program page and link (checked on the Mac) | `the_kernel_cannot_see_program_memory`, `hostile_programs_are_ended_and_the_kernel_carries_on` |
+| A4 | Stack overflow into nearby memory | Unmapped guard page under every stack | B3, B4, B5 | Tested for the kernel, including steps larger than the guard page, and for programs | `memory_the_kernel_does_not_need_is_out_of_reach`, `a_crash_in_one_thread_stops_the_machine`, `hostile_programs_are_ended_and_the_kernel_carries_on` |
+| A5 | Return/jump-oriented programming (reusing existing code) | Reduced by A1 and address randomization. The Pi 3/4 CPUs have no pointer authentication or branch target checks | B5+ | Planned, partial at best | - |
+| A6 | Guessing addresses | Random program layout (ASLR), seeded by the hardware random number generator | B5 | Tested: code, stack and extra memory at a random page in their own gigabyte, about 27 bits each (D72). The generator's quality is not checked | `hostile_programs_are_ended_and_the_kernel_carries_on`, `places_are_spread_out` |
+| A7 | Reading leftover data from freed memory | Pages zeroed before they are given to a program | B3, B5 | Tested for the kernel and for programs: wiped when freed, and before first use with junk planted before boot | `kernel_memory_is_wiped_refused_and_big_enough`, `hostile_programs_are_ended_and_the_kernel_carries_on`, `memory_is_wiped_before_first_use_and_on_every_free` |
+| A8 | Integer overflow in sizes and addresses | Checked arithmetic on anything untrusted; overflow checks on in release builds | All | Partial: time sums in the core saturate (tested); overflow checks on in release | `a_huge_tick_does_not_crash`, `huge_numbers_do_not_overflow` |
 
 ### Attacks from programs on the kernel
-| # | Attack | Planned defense | Where | Status |
-|---|---|---|---|---|
-| B-1 | Bad pointer passed to a syscall | One checked copy path. These CPUs lack PAN, so instead the kernel looks the address up in the program's own records and copies through the window, one page at a time (D68) | B5 | Tested: kernel addresses, null, wrap-around, unmapped pages, the stack gap and ranges running off the end are all refused |
-| B-2 | Changing an argument after it was checked (TOCTOU) | Copy into the kernel once, then check and use only the copy | B5 | Done by design, not attacked: text is copied once. A program has one thread and the processor one core, so nothing of it runs during its request |
-| B-3 | Malformed syscall arguments | Parsed into typed values at the boundary; fuzzed | B5 | Tested: decoding checked on the Mac; 20,000 random requests per run, twice |
-| B-4 | Crashing the kernel through a panic | No panic reachable from user input: return errors, kill only the offender | B4, B5 | Tested: 22 kinds of program crash end only that program, twice per run. Kernel crashes still stop the machine (D48). Code that does not check, including the core, still stops the machine |
-| B-5 | Kernel data leaking out (addresses, registers, padding) | Registers cleared on return to user mode; no kernel addresses shown to programs | B2, B5 | Tested: programs start with every register zero, and all registers, flags and the thread pointer survive requests, interrupts and switches to other programs. Programs cannot read the console |
-| B-6 | Races in the kernel | Clear lock ownership, invariant checks; matters more with multicore | B4 | Partial: shared data sits behind a lock that pauses interrupts, tested with competing threads. One core only |
+| # | Attack | Planned defense | Where | Status | Tests |
+|---|---|---|---|---|---|
+| B-1 | Bad pointer passed to a syscall | One checked copy path. These CPUs lack PAN, so instead the kernel looks the address up in the program's own records and copies through the window, one page at a time (D68) | B5 | Tested: kernel addresses, null, wrap-around, unmapped pages, the stack gap and ranges running off the end are all refused | `hostile_programs_are_ended_and_the_kernel_carries_on`, `only_program_addresses_make_a_range` |
+| B-2 | Changing an argument after it was checked (TOCTOU) | Copy into the kernel once, then check and use only the copy | B5 | Done by design, not attacked: text is copied once. A program has one thread and the processor one core, so nothing of it runs during its request | - |
+| B-3 | Malformed syscall arguments | Parsed into typed values at the boundary; fuzzed | B5 | Tested: decoding checked on the Mac; 20,000 random requests per run, twice | `hostile_programs_are_ended_and_the_kernel_carries_on`, `requests_decode`, `bad_requests_are_refused` |
+| B-4 | Crashing the kernel through a panic | No panic reachable from user input: return errors, kill only the offender | B4, B5 | Tested: 22 kinds of program crash end only that program, twice per run. Kernel crashes still stop the machine (D48). Code that does not check, including the core, still stops the machine | `hostile_programs_are_ended_and_the_kernel_carries_on` |
+| B-5 | Kernel data leaking out (addresses, registers, padding) | Registers cleared on return to user mode; no kernel addresses shown to programs | B2, B5 | Tested: programs start with every register zero, and all registers, flags and the thread pointer survive requests, interrupts and switches to other programs. Programs cannot read the console | `interrupts_leave_every_register_intact`, `hostile_programs_are_ended_and_the_kernel_carries_on` |
+| B-6 | Races in the kernel | Clear lock ownership, invariant checks; matters more with multicore | B4 | Partial: shared data sits behind a lock that pauses interrupts, tested with competing threads. One core only | `threads_share_the_processor_and_keep_out_of_each_others_way` |
 
 ### Attacks between programs
-| # | Attack | Planned defense | Where | Status |
-|---|---|---|---|---|
-| C1 | Reading or changing another program's memory | Separate page tables per process | B5 | Partial: own page tables and address-space number per program, all its pages checked to be its own at start. No test has one program aim at another's address yet |
-| C2 | Gaining privileges | Capabilities (D32): no access that was not handed over | B5 | Tested: printing and starting need tickets; forged, missing and wrong-kind tickets are refused |
-| C3 | Confused deputy (tricking a privileged program into misusing its access) | Capabilities (D32): the request carries its own access | B5, B7 | Partial: every request names the ticket it uses, and the kernel stamps every message with the caller's ticket number, so the file system acts with the caller's access, never its own (tested). The shell holds both whole-disk tickets and acts for the person typing: it opens only what the line names and hands on only that (D95, tested) |
-| C4 | Child processes inheriting too much | `spawn` lists exactly what the child gets (D34) | B5 | Tested: a started program gets only the tickets chosen and memory lent out of its starter's limit |
-| C5 | Using up CPU, memory or process slots | Preemption, plus per-process limits | B4, B5 | Partial: thread count and name length capped; no thread or program can keep the processor or run without being charged (tested). Memory limit per program, page tables included (tested). Programs started by programs share their first ancestor's limit (tested with a program that keeps starting copies of itself). Not limited: how much a program with the print ticket prints |
+| # | Attack | Planned defense | Where | Status | Tests |
+|---|---|---|---|---|---|
+| C1 | Reading or changing another program's memory | Separate page tables per process | B5, B8 | Tested: own page tables and address-space number per program, all its pages checked to be its own at start. A program aimed at another's secret, and at its stack, is ended and the secret stays unchanged. Not checked in QEMU: stale translations on real hardware (see B5a) | `hostile_programs_are_ended_and_the_kernel_carries_on` |
+| C2 | Gaining privileges | Capabilities (D32): no access that was not handed over | B5 | Tested: printing and starting need tickets; forged, missing and wrong-kind tickets are refused | `hostile_programs_are_ended_and_the_kernel_carries_on`, `numbers_name_tickets_and_nothing_else` |
+| C3 | Confused deputy (tricking a privileged program into misusing its access) | Capabilities (D32): the request carries its own access | B5, B7 | Partial: every request names the ticket it uses, and the kernel stamps every message with the caller's ticket number, so the file system acts with the caller's access, never its own (tested). The shell holds both whole-disk tickets and acts for the person typing: it opens only what the line names and hands on only that (D95, tested) | `hostile_programs_are_ended_and_the_kernel_carries_on`, `a_command_gets_its_print_ticket_and_only_what_its_line_names`, `ctrl_c_stops_a_command_and_commands_cannot_reach_the_keyboard` |
+| C4 | Child processes inheriting too much | `spawn` lists exactly what the child gets (D34) | B5 | Tested: a started program gets only the tickets chosen and memory lent out of its starter's limit | `hostile_programs_are_ended_and_the_kernel_carries_on`, `only_held_tickets_are_passed_on_and_never_children` |
+| C5 | Using up CPU, memory or process slots | Preemption, plus per-process limits | B4, B5 | Partial: thread count and name length capped; no thread or program can keep the processor or run without being charged (tested). Memory limit per program, page tables included (tested). Programs started by programs share their first ancestor's limit (tested with a program that keeps starting copies of itself). Printing is paced per program (D107, tested). Waiting programs take no processor time (tested) | `hostile_programs_are_ended_and_the_kernel_carries_on`, `a_fork_bomb_stops_at_the_default_limit`, `a_flood_prints_at_the_steady_rate` |
 
 ### Files, programs and supply chain
-| # | Attack | Planned defense | Where | Status |
-|---|---|---|---|---|
-| D-1 | Malicious program file | Strict ELF loader with bounds checks; rejects writable+executable segments; fuzzed on the Mac | B6, B7 | Partial: the loader (D85) is tested on the Mac with an attack per rule and 50,000 damaged files, and in QEMU with a real program made writable and runnable. Programs still come only from inside the kernel (D96) |
-| D-2 | Malicious file system image | Same treatment for the FAT32 parser | B6 | Tested: the reader is tested on the Mac with hand-made traps (chains that loop or leave the disk, lying sizes and headers) and 20,000 damaged disks, and runs outside the kernel. In QEMU, SD cards with damaged partition tables, a random data section and damaged folders change nothing but that card's own file system |
-| D-2b | Malicious or broken SD card | The card's answers are checked, every wait has a time limit, no DMA (D91, D93) | B6 | Partial: the driver is tested on the Mac against a fake card that goes silent, stays busy, reports errors or answers garbage (3,000 random runs); in QEMU with missing and old cards. Real hardware not yet tried |
-| D-3 | Path tricks such as `../` | Paths resolved in one place, relative to what was granted | B6 | Tested: `..`, `.`, a leading `/` and empty parts are refused; from a folder ticket, nothing outside it can be named |
-| D-4 | Tampered or unknown programs | Signed programs (D35) | After B7 | Planned: until then no program comes from outside the kernel (D96). How programs from the card will be approved (a signature library, our own signature code, or a list of fingerprints in the kernel) is undecided |
-| D-5 | Malicious dependency | Dependencies kept minimal, versions locked, each one justified in `DECISIONS.md` | All | Partial: core and kernel have no third-party code (D43) |
+| # | Attack | Planned defense | Where | Status | Tests |
+|---|---|---|---|---|---|
+| D-1 | Malicious program file | Strict ELF loader with bounds checks; rejects writable+executable segments; fuzzed on the Mac | B6, B7 | Partial: the loader (D85) is tested on the Mac with an attack per rule and 50,000 damaged files, and in QEMU with a real program made writable and runnable. Programs still come only from inside the kernel (D96) | `random_damage_never_gets_past_the_rules`, `the_real_programs_pass_and_the_broken_copy_does_not`, `hostile_programs_are_ended_and_the_kernel_carries_on` |
+| D-2 | Malicious file system image | Same treatment for the FAT32 parser | B6 | Tested: the reader is tested on the Mac with hand-made traps (chains that loop or leave the disk, lying sizes and headers) and 20,000 damaged disks, and runs outside the kernel. In QEMU, SD cards with damaged partition tables, a random data section and damaged folders change nothing but that card's own file system | `random_damage_never_crashes_the_reader`, `a_chain_that_loops_is_caught`, `the_sd_card_is_read_and_bad_cards_change_nothing_else` |
+| D-2b | Malicious or broken SD card | The card's answers are checked, every wait has a time limit, no DMA (D91, D93) | B6 | Partial: the driver is tested on the Mac against a fake card that goes silent, stays busy, reports errors or answers garbage (3,000 random runs); in QEMU with missing and old cards. Real hardware not yet tried | `a_controller_answering_garbage_never_hangs_or_crashes`, `a_card_that_goes_silent_is_given_up_on`, `the_sd_card_is_read_and_bad_cards_change_nothing_else` |
+| D-3 | Path tricks such as `../` | Paths resolved in one place, relative to what was granted | B6 | Tested: `..`, `.`, a leading `/` and empty parts are refused; from a folder ticket, nothing outside it can be named | `paths_cannot_climb_or_cheat`, `hostile_programs_are_ended_and_the_kernel_carries_on` |
+| D-4 | Tampered or unknown programs | Signed programs (D35) | After B7 | Planned: until then no program comes from outside the kernel (D96). How programs from the card will be approved (a signature library, our own signature code, or a list of fingerprints in the kernel) is undecided | - |
+| D-5 | Malicious dependency | Dependencies kept minimal, versions locked, each one justified in `DECISIONS.md` | All | Partial: core and kernel have no third-party code (D43) | - |
 
 ### Hardware and physical access
-| # | Attack | Planned defense | Where | Status |
-|---|---|---|---|---|
-| E1 | Spectre-type CPU leaks | The Pi 4's CPU is affected by several variants; the Pi 3B's simpler CPU is reported not to be. Mitigations to be studied | B5+ | Gap for now |
-| E2 | Swapping or editing the SD card | Needs signed boot, planned for later (D35). The Pi 4 offers it; the Pi 3B has no equivalent we can rely on | Later | Gap |
-| E3 | Stealing the SD card to read its data | Encrypted storage | Later | Gap |
-| E4a | A program using the GPU or a DMA device to reach memory it was not given | Every route closed to programs (D38, below) | B3, B5 | Partial: the kernel maps only the device pages it uses, and touching the DMA controller faults (tested). Programs get no device pages at all: their tables are checked to hold only program memory. The GPU mailbox shares a page with the interrupt controller, so the kernel itself could reach it |
-| E4b | The GPU firmware itself being malicious or buggy | Cannot be prevented on the Pi. Smallest firmware, replaced only through signed boot on a Pi 4 | Later | Gap on the Pi, reduced only |
-| E5 | Physical attacks (bus probing, fault injection, power analysis) | Proposed out of scope | - | Gap |
+| # | Attack | Planned defense | Where | Status | Tests |
+|---|---|---|---|---|---|
+| E1 | Spectre-type CPU leaks | The Pi 4's CPU is affected by several variants; the Pi 3B's simpler CPU is reported not to be. Mitigations to be studied | B5+ | Gap for now | - |
+| E2 | Swapping or editing the SD card | Needs signed boot, planned for later (D35). The Pi 4 offers it; the Pi 3B has no equivalent we can rely on | Later | Gap | - |
+| E3 | Stealing the SD card to read its data | Encrypted storage | Later | Gap | - |
+| E4a | A program using the GPU or a DMA device to reach memory it was not given | Every route closed to programs (D38, below) | B3, B5 | Partial: the kernel maps only the device pages it uses, and touching the DMA controller faults (tested). Programs get no device pages at all: their tables are checked to hold only program memory. The GPU mailbox shares a page with the interrupt controller, so the kernel itself could reach it | `memory_the_kernel_does_not_need_is_out_of_reach`, `hostile_programs_are_ended_and_the_kernel_carries_on` |
+| E4b | The GPU firmware itself being malicious or buggy | Cannot be prevented on the Pi. Smallest firmware, replaced only through signed boot on a Pi 4 | Later | Gap on the Pi, reduced only | - |
+| E5 | Physical attacks (bus probing, fault injection, power analysis) | Proposed out of scope | - | Gap | - |
 
 ## Boot (B1)
 
 Each was attacked by a test, and the test was seen to fail with the defense
 removed. All of this has run in QEMU only, not yet on a real Pi.
 
-| Attack or fault | Defense |
-|---|---|
-| Other cores sent into the kernel | They stop before touching any memory |
-| Started at an unexpected privilege level | Refuses to boot |
-| Started on the wrong board | Stops before touching hardware |
-| Kernel crash used to retry an attack | Stops for good, no reboot (D48) |
-| Floating point used in the kernel | The processor refuses it (D44) |
-| Debug exit left in a real kernel | Does not compile; the finished image is also scanned (D49) |
+| Attack or fault | Defense | Tests |
+|---|---|---|
+| Other cores sent into the kernel | They stop before touching any memory | `other_cores_sent_into_the_kernel_stop_and_do_not_disturb_core_0` |
+| Started at an unexpected privilege level | Refuses to boot | `all_cores_stop_when_booted_at_an_unexpected_privilege_level` |
+| Started on the wrong board | Stops before touching hardware | `a_kernel_for_the_wrong_board_stops_silently` |
+| Kernel crash used to retry an attack | Stops for good, no reboot (D48) | `a_crash_prints_the_error_and_stops_for_good` |
+| Floating point used in the kernel | The processor refuses it (D44) | `faults_are_reported_and_stop_the_kernel` |
+| Debug exit left in a real kernel | Does not compile; the finished image is also scanned (D49) | `a_release_kernel_with_test_features_does_not_compile`, `the_release_kernel_boots_on_a_pi_3_into_the_shell` |
 
 ## Interrupts and faults (B2)
 
-| Attack or fault | Defense |
-|---|---|
-| Kernel uses a bad address or a destroyed stack | Reported from a separate emergency stack, then stops |
-| Crash report helps an attacker | Release builds print only the kind of crash (D52); the finished image is scanned |
-| Kernel calls up to EL2 or the firmware at EL3 | Both end in code that stops the core. The processor cannot switch off calls to EL2 here, so they are caught instead |
-| Constant input (every byte value) | Fixed buffer that drops the extra (D53); bounded work per interrupt and per loop |
-| Control codes sent to the watching terminal | Only printable characters are echoed |
-| Typed input left in memory | Wiped from the input buffer once read |
-| Interrupt handler corrupts the interrupted code | All registers restored, checked by a test |
+| Attack or fault | Defense | Tests |
+|---|---|---|
+| Kernel uses a bad address or a destroyed stack | Reported from a separate emergency stack, then stops | `faults_are_reported_and_stop_the_kernel` |
+| Crash report helps an attacker | Release builds print only the kind of crash (D52); the finished image is scanned | `release_crash_reports_give_nothing_away` |
+| Kernel calls up to EL2 or the firmware at EL3 | Both end in code that stops the core. The processor cannot switch off calls to EL2 here, so they are caught instead | `calling_a_higher_privilege_level_stops_the_core` |
+| Constant input (every byte value) | Fixed buffer that drops the extra (D53); bounded work per interrupt and per loop | `a_flood_of_input_cannot_crash_or_stall_the_kernel`, `a_full_buffer_drops_and_counts_new_bytes_and_keeps_the_old` |
+| Control codes sent to the watching terminal | Only printable characters are echoed | `typed_keys_echo_but_control_codes_do_not` |
+| Typed input left in memory | Wiped from the input buffer once read | `read_bytes_are_wiped`, `a_dropped_line_leaves_no_copy_in_memory` |
+| Interrupt handler corrupts the interrupted code | All registers restored, checked by a test | `interrupts_leave_every_register_intact` |
 
 Not tested: an interrupt from an unexpected device, garbled serial input,
 and the Pi 4, which has no interrupts yet (D54).
@@ -123,15 +126,15 @@ and the Pi 4, which has no interrupts yet (D54).
 Each was attacked by a test, and the test was seen to fail with the defense
 removed.
 
-| Attack or fault | Defense |
-|---|---|
-| Changing the kernel's code or constants | Read-only |
-| Running data as code | Not runnable, enforced twice |
-| Stack overflow, or running off the heap | Unmapped gap next to each, reported as such |
-| Using a null or leftover low address | While the kernel runs, the low half shows an empty, read-only table |
-| Reaching devices the kernel does not use | Not mapped |
-| Finding secrets in reused memory | Wiped when freed |
-| Asking for more memory than exists | Refused |
+| Attack or fault | Defense | Tests |
+|---|---|---|
+| Changing the kernel's code or constants | Read-only | `the_kernel_cannot_change_its_code_or_run_its_data` |
+| Running data as code | Not runnable, enforced twice | `the_kernel_cannot_change_its_code_or_run_its_data`, `each_kind_of_access_has_exactly_its_rights` |
+| Stack overflow, or running off the heap | Unmapped gap next to each, reported as such | `memory_the_kernel_does_not_need_is_out_of_reach` |
+| Using a null or leftover low address | While the kernel runs, the low half shows an empty, read-only table | `memory_the_kernel_does_not_need_is_out_of_reach` |
+| Reaching devices the kernel does not use | Not mapped | `memory_the_kernel_does_not_need_is_out_of_reach` |
+| Finding secrets in reused memory | Wiped when freed | `kernel_memory_is_wiped_refused_and_big_enough` |
+| Asking for more memory than exists | Refused | `kernel_memory_is_wiped_refused_and_big_enough` |
 
 Known gaps:
 - For a moment during boot, before the real rules are on, the first 4 MB is
@@ -146,15 +149,15 @@ Known gaps:
 Each was attacked by a test, and the test was seen to fail with the defense
 removed.
 
-| Attack or fault | Defense |
-|---|---|
-| Never giving up the processor | The timer takes it away |
-| Cheating the scheduler by leaving just before each tick | Every turn is charged |
-| Seeing or changing another thread's registers | All saved and restored |
-| Overflowing into another thread's stack | Unmapped gap below every stack |
-| Finding secrets on an ended thread's stack | Wiped |
-| Using an old handle to reach a newer thread | Handles are never reused |
-| A crash that leaves damaged data behind | The whole machine stops (D63) |
+| Attack or fault | Defense | Tests |
+|---|---|---|
+| Never giving up the processor | The timer takes it away | `threads_share_the_processor_and_keep_out_of_each_others_way` |
+| Cheating the scheduler by leaving just before each tick | Every turn is charged | `threads_share_the_processor_and_keep_out_of_each_others_way` |
+| Seeing or changing another thread's registers | All saved and restored | `threads_share_the_processor_and_keep_out_of_each_others_way` |
+| Overflowing into another thread's stack | Unmapped gap below every stack | `a_crash_in_one_thread_stops_the_machine` |
+| Finding secrets on an ended thread's stack | Wiped | `threads_share_the_processor_and_keep_out_of_each_others_way` |
+| Using an old handle to reach a newer thread | Handles are never reused | `an_old_handle_never_reaches_the_next_thread` |
+| A crash that leaves damaged data behind | The whole machine stops (D63) | `a_crash_in_one_thread_stops_the_machine` |
 
 Starting too many threads is also refused (tested, not by removing it).
 
@@ -166,25 +169,25 @@ is why programs are not kernel threads but run at EL0 (B5).
 Each was attacked by a hostile program, in two rounds per run, and the test
 was seen to fail with the defense removed (see `EXPERIMENTS.md`).
 
-| Attack | Defense |
-|---|---|
-| Reading, writing or running kernel memory | Not open to programs. The program is ended |
-| Using memory it was not given, including null | Not mapped. Ended |
-| Changing its own code, running its data or stack | Code read-only, data never runnable. Ended |
-| Running off its stack | Unmapped page below it. Ended |
-| Pausing interrupts to keep the processor | Forbidden instruction. Ended; the timer takes the processor anyway |
-| Reading system registers, changing page tables, calling EL2 or EL3, returning to the kernel, waiting for interrupts, cache instructions | Forbidden. Ended |
-| Reading the clock or cycle counter for timing attacks | Switched off for programs. Ended |
-| Floating point, breakpoints, misaligned jumps | Ended |
-| Bad requests and bad addresses in requests | Refused with an error, and the program goes on (D67) |
-| 20,000 random requests | All survived |
-| Kernel values left in registers | Every register set from the program's own saved values |
-| Taking all memory | Limit per program, page tables included (D69) |
-| Finding old data in new memory | Wiped before first use and when freed |
-| Predicting where things are | Random places (D70) |
-| Passing for the kernel, or sending control codes to the terminal | Every line tagged with the program's name; control codes replaced |
-| A kernel bug reading program memory | Not in the kernel's view: only one page at a time, through the window (D68) |
-| A program that never stops | Shares the processor like any thread; the kernel kept running |
+| Attack | Defense | Tests |
+|---|---|---|
+| Reading, writing or running kernel memory | Not open to programs. The program is ended | `hostile_programs_are_ended_and_the_kernel_carries_on` |
+| Using memory it was not given, including null | Not mapped. Ended | `hostile_programs_are_ended_and_the_kernel_carries_on` |
+| Changing its own code, running its data or stack | Code read-only, data never runnable. Ended | `hostile_programs_are_ended_and_the_kernel_carries_on` |
+| Running off its stack | Unmapped page below it. Ended | `hostile_programs_are_ended_and_the_kernel_carries_on` |
+| Pausing interrupts to keep the processor | Forbidden instruction. Ended; the timer takes the processor anyway | `hostile_programs_are_ended_and_the_kernel_carries_on` |
+| Reading system registers, changing page tables, calling EL2 or EL3, returning to the kernel, waiting for interrupts, cache instructions | Forbidden. Ended | `hostile_programs_are_ended_and_the_kernel_carries_on` |
+| Reading the clock or cycle counter for timing attacks | Switched off for programs. Ended | `hostile_programs_are_ended_and_the_kernel_carries_on` |
+| Floating point, breakpoints, misaligned jumps | Ended | `hostile_programs_are_ended_and_the_kernel_carries_on` |
+| Bad requests and bad addresses in requests | Refused with an error, and the program goes on (D67) | `hostile_programs_are_ended_and_the_kernel_carries_on` |
+| 20,000 random requests | All survived | `hostile_programs_are_ended_and_the_kernel_carries_on` |
+| Kernel values left in registers | Every register set from the program's own saved values | `hostile_programs_are_ended_and_the_kernel_carries_on` |
+| Taking all memory | Limit per program, page tables included (D69) | `hostile_programs_are_ended_and_the_kernel_carries_on` |
+| Finding old data in new memory | Wiped before first use and when freed | `hostile_programs_are_ended_and_the_kernel_carries_on` |
+| Predicting where things are | Random places (D70) | `hostile_programs_are_ended_and_the_kernel_carries_on` |
+| Passing for the kernel, or sending control codes to the terminal | Every line tagged with the program's name; control codes replaced | `hostile_programs_are_ended_and_the_kernel_carries_on` |
+| A kernel bug reading program memory | Not in the kernel's view: only one page at a time, through the window (D68) | `the_kernel_cannot_see_program_memory` |
+| A program that never stops | Shares the processor like any thread; the kernel kept running | `hostile_programs_are_ended_and_the_kernel_carries_on` |
 
 Known gaps:
 - **Not checked in QEMU:** that the processor forgets a finished program's
@@ -213,17 +216,17 @@ program could not cause it on purpose, but it was a way to stop everything.
 Attacked by hostile programs, two rounds per run, and each defense removed
 to see the test fail (see `EXPERIMENTS.md`).
 
-| Attack | Defense |
-|---|---|
-| Printing without the print ticket | Refused (D73) |
-| Making up a ticket number, or using one of the wrong kind | Refused: tickets live in the kernel, and the program only names a slot |
-| Starting a program without a start ticket, or a program it has no ticket for | Refused (D78) |
-| Handing a program more tickets than it holds, or handing over a ticket for a program it started | Refused (D74) |
-| Giving a started program more memory than it has | Refused: the memory is lent out of its own limit (D79) |
-| A program that keeps starting copies of itself | Stops at the first one's limit |
-| Leaving programs running after it ends | Everything it started is stopped first (D76) |
-| Waiting twice, or for a program it did not start | Refused (D77) |
-| Losing memory by starting and waiting many times | Every loan is paid back (tested with 20 in a row) |
+| Attack | Defense | Tests |
+|---|---|---|
+| Printing without the print ticket | Refused (D73) | `hostile_programs_are_ended_and_the_kernel_carries_on` |
+| Making up a ticket number, or using one of the wrong kind | Refused: tickets live in the kernel, and the program only names a slot | `hostile_programs_are_ended_and_the_kernel_carries_on`, `numbers_name_tickets_and_nothing_else` |
+| Starting a program without a start ticket, or a program it has no ticket for | Refused (D78) | `hostile_programs_are_ended_and_the_kernel_carries_on` |
+| Handing a program more tickets than it holds, or handing over a ticket for a program it started | Refused (D74) | `hostile_programs_are_ended_and_the_kernel_carries_on`, `only_held_tickets_are_passed_on_and_never_children` |
+| Giving a started program more memory than it has | Refused: the memory is lent out of its own limit (D79) | `hostile_programs_are_ended_and_the_kernel_carries_on` |
+| A program that keeps starting copies of itself | Stops at the first one's limit | `hostile_programs_are_ended_and_the_kernel_carries_on` |
+| Leaving programs running after it ends | Everything it started is stopped first (D76) | `hostile_programs_are_ended_and_the_kernel_carries_on` |
+| Waiting twice, or for a program it did not start | Refused (D77) | `hostile_programs_are_ended_and_the_kernel_carries_on` |
+| Losing memory by starting and waiting many times | Every loan is paid back (tested with 20 in a row) | `hostile_programs_are_ended_and_the_kernel_carries_on` |
 
 Known gaps:
 - Tickets cannot be taken back or handed over once a program runs (D74). A
@@ -241,26 +244,26 @@ Attacked by hostile programs in QEMU, two rounds per run, and on the Mac
 for the disk reader and the program loader. Each defense was also removed
 to see a test fail (see `EXPERIMENTS.md`).
 
-| Attack | Defense |
-|---|---|
-| Reading outside the folder it was given, with `..`, `/`, `.` or empty parts | Refused before the disk is read (D81, D88) |
-| Forging a ticket, or one for another folder or file | Tickets live in the kernel; the number on each is chosen by the file system and stamped by the kernel (D81) |
-| Using a file ticket as a folder, a folder as a file, or a ticket of the wrong kind | Refused |
-| Malformed messages: empty, unknown, cut short | Refused; the file system reads only the bytes that arrived |
-| Messages longer than allowed, or from or into memory it does not have | Refused by the kernel |
-| Getting the kernel to write into its own code or constants (a way round W^X) | The kernel writes into a program only where the program could write itself |
-| An answer bigger than the room the caller gave | Refused, never cut or overrun |
-| Filling its ticket list with opened files | Refused when full; it can give tickets up |
-| A server that answers when nobody asked, sends too much, or takes a message too big for it | Refused; the caller is told |
-| A server that crashes while a caller waits | The caller, and every later caller, is told nobody serves the point (D86) |
-| A booby-trapped disk | The reader checks every number, bounds every chain, and runs as a program: at worst it crashes alone |
-| A program file with writable code, fix-ups into code, libraries, or parts out of bounds | Refused by the loader before any memory is used (D85) |
+| Attack | Defense | Tests |
+|---|---|---|
+| Reading outside the folder it was given, with `..`, `/`, `.` or empty parts | Refused before the disk is read (D81, D88) | `hostile_programs_are_ended_and_the_kernel_carries_on`, `paths_cannot_climb_or_cheat` |
+| Forging a ticket, or one for another folder or file | Tickets live in the kernel; the number on each is chosen by the file system and stamped by the kernel (D81) | `hostile_programs_are_ended_and_the_kernel_carries_on` |
+| Using a file ticket as a folder, a folder as a file, or a ticket of the wrong kind | Refused | `hostile_programs_are_ended_and_the_kernel_carries_on` |
+| Malformed messages: empty, unknown, cut short | Refused; the file system reads only the bytes that arrived | `hostile_programs_are_ended_and_the_kernel_carries_on` |
+| Messages longer than allowed, or from or into memory it does not have | Refused by the kernel | `hostile_programs_are_ended_and_the_kernel_carries_on` |
+| Getting the kernel to write into its own code or constants (a way round W^X) | The kernel writes into a program only where the program could write itself | `hostile_programs_are_ended_and_the_kernel_carries_on` |
+| An answer bigger than the room the caller gave | Refused, never cut or overrun | `hostile_programs_are_ended_and_the_kernel_carries_on` |
+| Filling its ticket list with opened files | Refused when full; it can give tickets up | `hostile_programs_are_ended_and_the_kernel_carries_on` |
+| A server that answers when nobody asked, sends too much, or takes a message too big for it | Refused; the caller is told | `hostile_programs_are_ended_and_the_kernel_carries_on` |
+| A server that crashes while a caller waits | The caller, and every later caller, is told nobody serves the point (D86) | `hostile_programs_are_ended_and_the_kernel_carries_on` |
+| A booby-trapped disk | The reader checks every number, bounds every chain, and runs as a program: at worst it crashes alone | `random_damage_never_crashes_the_reader`, `a_chain_that_loops_is_caught` |
+| A program file with writable code, fix-ups into code, libraries, or parts out of bounds | Refused by the loader before any memory is used (D85) | `writable_code_is_refused`, `random_damage_never_gets_past_the_rules`, `hostile_programs_are_ended_and_the_kernel_carries_on` |
 
 Known gaps:
-- **A server can keep a caller waiting forever** by never answering. The
-  caller trusts its server to answer; there are no time limits yet. Only the
-  kernel starts servers (one: the file system), so only a bug can do this
-  for now.
+- ~~**A server can keep a caller waiting forever** by never answering.~~
+  Fixed in B8: every call names how long it waits (D106). A caller that
+  chooses "for ever" can still be kept waiting; the shell and its commands
+  never choose that.
 - A program that calls a point it serves waits for itself forever. It harms
   only itself.
 - If the file system crashes, nothing restarts it (D86). Programs get an
@@ -276,13 +279,11 @@ Known gaps:
   hostile.
 - The disk reader has not been run on a damaged disk inside QEMU; it is
   tested on the Mac, where the same code runs.
-- **Kernel stack depth is not measured by any test.** Each kernel thread has
-  32 KB. The test kernel's check thread once ran off its stack (caught by
-  the guard page, so the machine stopped cleanly). The cause was its own
-  lists, which were then moved to the heap. Checked by hand from the
-  compiled frame sizes: the deepest path a program can trigger (starting
-  another program) uses about 7 KB in the release kernel. A test that
-  records each stack's deepest point would catch growth automatically.
+- ~~**Kernel stack depth is not measured by any test.**~~ Measured in B8:
+  every ended thread's deepest point is recorded, and the hostile test fails
+  if any passes half of its 32 KB. It found that unoptimized test kernels
+  reached 22 to 28 KB, so test kernels are now optimized like the real one
+  (D108): about 8 KB.
 
 ## The SD card (B6b)
 
@@ -290,15 +291,15 @@ Attacked by hostile programs in QEMU (two at once, sharing the card), by
 booby-trapped card images in QEMU, and on the Mac with a fake card. Each
 defense was also removed to see a test fail (see `EXPERIMENTS.md`).
 
-| Attack | Defense |
-|---|---|
-| Reading the boot files, or any block outside the data section | The disk ticket covers the data section only; block numbers count from its start and are checked against its end before the card is asked, so no number wraps round to another section (D90) |
-| A partition table that points the data section at the boot files, past the end of the card, or over another section | Refused; the card is not used, and the memory disk works as before |
-| A card that never answers, stays busy, or stops in the middle of a read | Every wait has a time limit; the read fails and other threads keep running meanwhile (D91) |
-| A card that answers garbage or reports errors | Every answer is checked; the command and data lines are reset and the read fails (D93) |
-| A damaged file system on the card | Read by the card's own copy of the file-system program: at worst that copy fails alone (D89) |
-| Getting the controller to copy memory itself (DMA) | Never turned on: the driver cannot name the DMA address registers, and the DMA bit is cleared both in the driver and where the register is written (D84) |
-| Two programs reading the card at once | One at a time; the other waits, letting other threads run |
+| Attack | Defense | Tests |
+|---|---|---|
+| Reading the boot files, or any block outside the data section | The disk ticket covers the data section only; block numbers count from its start and are checked against its end before the card is asked, so no number wraps round to another section (D90) | `hostile_programs_are_ended_and_the_kernel_carries_on`, `blocks_past_the_end_are_refused_without_asking_the_card` |
+| A partition table that points the data section at the boot files, past the end of the card, or over another section | Refused; the card is not used, and the memory disk works as before | `bad_tables_are_refused`, `random_tables_never_give_a_section_outside_the_rules`, `the_sd_card_is_read_and_bad_cards_change_nothing_else` |
+| A card that never answers, stays busy, or stops in the middle of a read | Every wait has a time limit; the read fails and other threads keep running meanwhile (D91) | `a_card_that_goes_silent_is_given_up_on`, `a_controller_stuck_busy_is_given_up_on` |
+| A card that answers garbage or reports errors | Every answer is checked; the command and data lines are reset and the read fails (D93) | `answers_that_make_no_sense_are_refused`, `a_controller_answering_garbage_never_hangs_or_crashes` |
+| A damaged file system on the card | Read by the card's own copy of the file-system program: at worst that copy fails alone (D89) | `the_sd_card_is_read_and_bad_cards_change_nothing_else` |
+| Getting the controller to copy memory itself (DMA) | Never turned on: the driver cannot name the DMA address registers, and the DMA bit is cleared both in the driver and where the register is written (D84) | `a_good_card_starts_and_reads`, `a_controller_answering_garbage_never_hangs_or_crashes` |
+| Two programs reading the card at once | One at a time; the other waits, letting other threads run | `hostile_programs_are_ended_and_the_kernel_carries_on` |
 
 Known gaps:
 - **Not tried on real hardware.** QEMU's SD controller is forgiving: real
@@ -320,41 +321,90 @@ escape codes and a flood of every byte value, by a program that crashes as
 soon as it starts, and on the Mac with 200,000 random keys. Each defense was
 also removed to see a test fail (see `EXPERIMENTS.md`).
 
-| Attack | Defense |
-|---|---|
-| A program reading what is typed (a keylogger) | Only the holder of the keyboard ticket can read keys. The kernel gives it to the shell alone, and it can be neither passed on nor dropped (D94) |
-| A program printing as if it were the shell or the kernel | Showing text untagged also needs the keyboard ticket; everything else printed is still tagged with its program's name |
-| A command reaching more than its line names | The shell opens exactly the folder or file named and gives the command that ticket and its print ticket, nothing else; `ps` gets only the program list (D95) |
-| Typed escape codes, or a program, sending control sequences to the terminal | The shell drops escape sequences and control keys; the kernel turns anything but printable text, new line and backspace into `?` before showing it |
-| A command that never ends | Ctrl-C stops it at once, wherever it is, and its own programs end with it (D98) |
-| One program stopping another's command | Stopping needs the child ticket, which only the starter holds |
-| Learning addresses from `ps` | The program list carries a number, a state, a memory limit, processor time and a name, and no address (D97) |
-| Seeing the program list at all | Needs its own ticket, which only the shell, and through it `ps`, holds |
-| A shell that crashes, or crashes as soon as it starts | A fresh shell with fresh tickets, at most three times a minute; then the kernel says so and stops trying (D99) |
-| A very long line, or a long text for a command | Lines stop at 128 characters; a command's text is at most 256 bytes, checked by the kernel |
-| A flood of input | The input buffer drops and counts what it cannot hold; the shell carries on afterwards |
+| Attack | Defense | Tests |
+|---|---|---|
+| A program reading what is typed (a keylogger) | Only the holder of the keyboard ticket can read keys. The kernel gives it to the shell alone, and it can be neither passed on nor dropped (D94) | `ctrl_c_stops_a_command_and_commands_cannot_reach_the_keyboard`, `the_keyboard_stays_and_the_program_list_travels` |
+| A program printing as if it were the shell or the kernel | Showing text untagged also needs the keyboard ticket; everything else printed is still tagged with its program's name | `ctrl_c_stops_a_command_and_commands_cannot_reach_the_keyboard` |
+| A command reaching more than its line names | The shell opens exactly the folder or file named and gives the command that ticket and its print ticket, nothing else; `ps` gets only the program list (D95) | `a_command_gets_its_print_ticket_and_only_what_its_line_names`, `ctrl_c_stops_a_command_and_commands_cannot_reach_the_keyboard` |
+| Typed escape codes, or a program, sending control sequences to the terminal | The shell drops escape sequences and control keys; the kernel turns anything but printable text, new line and backspace into `?` before showing it | `control_codes_and_escape_sequences_never_reach_the_line`, `shown_text_cannot_carry_control_sequences`, `typed_keys_echo_but_control_codes_do_not` |
+| A command that never ends | Ctrl-C stops it at once, wherever it is, and its own programs end with it (D98) | `ctrl_c_stops_a_command_and_commands_cannot_reach_the_keyboard` |
+| One program stopping another's command | Stopping needs the child ticket, which only the starter holds | `ctrl_c_stops_a_command_and_commands_cannot_reach_the_keyboard` |
+| Learning addresses from `ps` | The program list carries a number, a state, a memory limit, processor time and a name, and no address (D97) | `the_release_kernel_boots_on_a_pi_3_into_the_shell` |
+| Seeing the program list at all | Needs its own ticket, which only the shell, and through it `ps`, holds | `ctrl_c_stops_a_command_and_commands_cannot_reach_the_keyboard` |
+| A shell that crashes, or crashes as soon as it starts | A fresh shell with fresh tickets, at most three times a minute; then the kernel says so and stops trying (D99) | `the_real_shell_is_restarted_three_times_then_given_up_on`, `hostile_programs_are_ended_and_the_kernel_carries_on` |
+| A very long line, or a long text for a command | Lines stop at 128 characters; a command's text is at most 256 bytes, checked by the kernel | `lines_stop_at_their_limit`, `shell_requests_decode` |
+| A flood of input | The input buffer drops and counts what it cannot hold; the shell carries on afterwards | `a_flood_of_input_cannot_crash_or_stall_the_kernel` |
 
 Known gaps:
 - **No login.** Whoever reaches the serial port is the user, with every
   ticket the shell holds.
 - The shell itself can show untagged text, so a bug in it could print
   something that looks like a kernel line. Control codes are still removed.
-- The restart limit is tested with a stand-in program that crashes, not by
-  crashing the real shell.
-- During a flood, input interrupts take nearly all of the processor: in one
-  QEMU run about 850,000 of 1,048,576 bytes were dropped in one go and the
-  shell barely ran until the flood stopped. A real serial port at 115,200
-  baud delivers about 11,500 bytes a second, far less than QEMU did.
+- ~~The restart limit is tested with a stand-in program that crashes.~~
+  Since B8 the real shell, started without its keyboard ticket, ends at
+  once and is restarted three times, then given up on. It ends rather than
+  crashes; the keeper treats both the same.
+- ~~During a flood, input interrupts take nearly all of the processor.~~
+  Fixed in B8: when the input buffer is full, input interrupts are held off
+  until the reader makes room, and the input waits in the port. In QEMU
+  nothing is dropped any more. A real port holds only 16 bytes, so there the
+  rest is lost, and counted.
 - `ps` shows every program's processor time, which says a little about what
   other programs are doing. Only `ps` gets the list.
-- Waiting is still done by checking every 10 ms: the shell and each file
-  system use about 4% of the processor while idle (seen with `ps`).
+- ~~Waiting is still done by checking every 10 ms.~~ Fixed in B8: waiting
+  programs are woken when what they wait for happens, and use no processor
+  time meanwhile (tested with `ps`). The shell still checks for Ctrl-C every
+  20 ms while a command runs.
 - Keys typed while a command runs are dropped, except Ctrl-C. A password
   typed then is lost, not leaked.
-- Typed keys are wiped from the input buffer, the kernel's copy and the
-  shell's line, but no test checks that they are gone.
+- ~~No test checks that typed keys are gone.~~ Since B8 a test kernel scans
+  all memory in use for a typed marker: found while it is on the line, gone
+  after Ctrl-C. Not covered: processor registers, the serial port's own
+  buffer, and a line run as a command (its text is passed on and printed).
 - A command's text comes from the person typing and is passed as it is;
   each command must treat it as untrusted.
+
+## Hardening (B8)
+
+Every defense above was attacked again, and the attacks that got through,
+or that could slow everything down, were closed (D101 to D108). Each
+defense was also removed to see a test fail (see `EXPERIMENTS.md`).
+
+| Attack | Defense | Tests |
+|---|---|---|
+| Idle programs checking in a loop, using the processor and showing in `ps` | A waiting program is woken by what it waits for: a message, an answer, its server ending, a program it started ending, being stopped, or keys arriving (D101) | `the_release_kernel_boots_on_a_pi_3_into_the_shell`, `hostile_programs_are_ended_and_the_kernel_carries_on` |
+| A program that must end while it waits for ever | Ending it wakes it; a program asleep for ever ends with its starter at once | `hostile_programs_are_ended_and_the_kernel_carries_on` |
+| A server that never answers, keeping its caller (even the shell) waiting | Every call names how long it waits; then the caller is told and goes on (D106). The shell waits 5 s for a file system | `hostile_programs_are_ended_and_the_kernel_carries_on`, `ctrl_c_stops_a_command_and_commands_cannot_reach_the_keyboard` |
+| A late answer taken for the answer to a later call | Every call is numbered; an answer goes only to the call it was for | `hostile_programs_are_ended_and_the_kernel_carries_on` |
+| Printing without end, burying other lines and holding the console | Each program may print 8 KB at once, then 4 KB a second; past that it waits, and others print in between (D107) | `hostile_programs_are_ended_and_the_kernel_carries_on`, `a_flood_prints_at_the_steady_rate`, `the_allowance_refills_at_the_steady_rate_and_no_further` |
+| A flood of input starving everything else | Input is held at the port while the buffer is full | `a_flood_of_input_cannot_crash_or_stall_the_kernel`, `room_shrinks_as_it_fills_and_grows_as_it_is_read` |
+| One program aiming at another's memory | Nothing of another program is in its view: it is ended, and the other's secret is unchanged | `hostile_programs_are_ended_and_the_kernel_carries_on` |
+| Long chains of requests: opening, passing on, dropping and using tickets again, calls that give up, starts and stops | Every answer matches the rules, checked against a model of what the program holds; 4,000 random steps per run | `hostile_programs_are_ended_and_the_kernel_carries_on` |
+| A typed password left somewhere in memory | Wiped from the input buffer, the kernel's copy and the shell's line, and found nowhere in memory in use once the line is dropped | `a_dropped_line_leaves_no_copy_in_memory` |
+| A deep request path running a kernel stack into its guard page | The deepest point of every stack is measured; no stack may pass half its room | `hostile_programs_are_ended_and_the_kernel_carries_on` |
+| A defense still called tested after its test is gone | Every defense here names its tests, and a test checks they exist (D104) | `every_tested_defense_names_tests_that_exist`, `the_check_finds_tests_and_catches_missing_ones` |
+
+Reviewed in B8, read as an attacker would: every `unsafe` block and every
+request handler. One weakness was found and fixed: the waiting key reader
+was cleared without checking who it was, which could have left a new shell
+never woken if two keyboard holders ever overlapped (only one can today).
+
+Known gaps:
+- **No guided fuzzer yet.** The disk reader, program loader, request
+  decoder and line editor are fuzzed with random input only. A guided
+  fuzzer on the Mac (`cargo-fuzz`) is undecided (D102).
+- The printing allowance is per program: a program that starts others gives
+  each its own. Starting needs a start ticket and memory, so the number is
+  bounded.
+- A program that waits for an answer "for ever" can still be kept waiting
+  by its server; that is its choice.
+- The random chains run 4,000 steps with one seed per run (printed, so a
+  failing run can be repeated). They do not take two programs' requests
+  apart in time.
+- Stack depth is measured as the lowest word that is not zero, so it can
+  read a few words short; the thread that asks is not counted.
+- One more `unsafe` block, in test builds only: the memory scan reads
+  kernel memory by address.
 
 ## The GPU and DMA path (D38)
 
