@@ -58,3 +58,24 @@ pub fn recurse(depth: u8) -> u8 {
     let frame = core::hint::black_box([depth; 8192]);
     recurse(frame[0].wrapping_add(1)).wrapping_add(frame[8191])
 }
+
+/// A thread that crashes, for the tests that the whole machine stops.
+#[cfg(any(feature = "test-thread-panic", feature = "test-thread-overflow"))]
+pub fn broken() {
+    let entry: crate::threads::Entry = |_| {
+        #[cfg(feature = "test-thread-panic")]
+        panic!("deliberate thread crash");
+        #[cfg(feature = "test-thread-overflow")]
+        {
+            let here = 0_u8;
+            crate::console::println!("stack {:#018x}", (&raw const here).addr());
+            crate::sabotage::recurse(0);
+        }
+    };
+    if let Err(why) = crate::threads::spawn("broken", 0, entry, 0) {
+        panic!("cannot start broken: {why:?}");
+    }
+    loop {
+        crate::threads::sleep_ms(1000);
+    }
+}

@@ -1,0 +1,14 @@
+[package]
+name = "loader"
+version.workspace = true
+edition.workspace = true
+
+# Our own code only (D43, D111). The kernel it carries is chosen with the
+# MINIOS_KERNEL variable when building for UEFI.
+[dependencies]
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[lints.clippy]
+undocumented_unsafe_blocks = "deny"

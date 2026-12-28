@@ -83,7 +83,7 @@ pub fn start() {
         println!("SURVIVED");
     }
     #[cfg(any(feature = "test-thread-panic", feature = "test-thread-overflow"))]
-    broken();
+    crate::sabotage::broken();
 
     let mut text = Vec::new();
     for (name, kind) in COMMANDS {
@@ -117,26 +117,5 @@ pub fn start() {
 fn wait_for(id: minios_core::process::ProcId) {
     while threads::cpu_ms(id).is_some() {
         threads::sleep_ms(10);
-    }
-}
-
-/// A thread that crashes, for the tests that the whole machine stops.
-#[cfg(any(feature = "test-thread-panic", feature = "test-thread-overflow"))]
-fn broken() {
-    let entry: threads::Entry = |_| {
-        #[cfg(feature = "test-thread-panic")]
-        panic!("deliberate thread crash");
-        #[cfg(feature = "test-thread-overflow")]
-        {
-            let here = 0_u8;
-            println!("stack {:#018x}", (&raw const here).addr());
-            crate::sabotage::recurse(0);
-        }
-    };
-    if let Err(why) = threads::spawn("broken", 0, entry, 0) {
-        panic!("cannot start broken: {why:?}");
-    }
-    loop {
-        threads::sleep_ms(1000);
     }
 }

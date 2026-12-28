@@ -36,12 +36,42 @@ const PROGRAMS: &[&str] = &[
 fn main() {
     let here = PathBuf::from(env::var("CARGO_MANIFEST_DIR").expect("set by cargo"));
     let out = PathBuf::from(env::var("OUT_DIR").expect("set by cargo"));
-    println!("cargo:rerun-if-changed=kernel.ld");
-    if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("none") {
-        println!("cargo:rustc-link-arg-bins=-T{}/kernel.ld", here.display());
+    let bare = env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("none");
+    let arch = env::var("CARGO_CFG_TARGET_ARCH").unwrap_or_default();
+    let pi4 = env::var_os("CARGO_FEATURE_PI4").is_some();
+    let pc = arch == "x86_64";
+    if pc && pi4 {
+        panic!("the pi4 feature is for the Pi, not for a PC");
     }
-    build_programs(&here.join("../user"), &out);
-    build_disk(&out);
+    // Which parts this machine has (D110). `threads`: interrupts, threads
+    // and typed input (the Pi 3 and the PC). `programs`: programs, the
+    // shell and disks (the Pi 3 only, until B9b).
+    println!("cargo::rustc-check-cfg=cfg(threads)");
+    println!("cargo::rustc-check-cfg=cfg(programs)");
+    if bare && (pc || !pi4) {
+        println!("cargo::rustc-cfg=threads");
+    }
+    let programs = bare && !pc && !pi4;
+    if programs {
+        println!("cargo::rustc-cfg=programs");
+    }
+    println!("cargo:rerun-if-changed=kernel.ld");
+    println!("cargo:rerun-if-changed=pc.ld");
+    if bare {
+        let script = if pc { "pc.ld" } else { "kernel.ld" };
+        println!("cargo:rustc-link-arg-bins=-T{}/{script}", here.display());
+        // WHY: the PC target builds position-independent code by default,
+        // which would leave addresses for the loader to fix. Fixed here.
+        if pc {
+            println!("cargo:rustc-link-arg-bins=--no-pie");
+        }
+    }
+    // Programs are built for the Pi only so far; the Mac's tests need
+    // them too (`elf`, `space`).
+    if !pc {
+        build_programs(&here.join("../user"), &out);
+        build_disk(&out);
+    }
 }
 
 fn build_programs(user: &Path, out: &Path) {

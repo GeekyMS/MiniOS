@@ -857,12 +857,20 @@ fn the_kernel_cannot_see_program_memory() {
 #[test]
 fn no_new_unsafe_has_crept_in() {
     let expected = [
+        // Shared by both processors.
         ("arch/lock.rs", 2),
-        ("arch/mod.rs", 12),
-        ("arch/memory.rs", 14),
-        ("arch/programs.rs", 2),
-        ("arch/timer.rs", 3),
+        ("arch/memory.rs", 9),
         ("board/mmio.rs", 2),
+        // The Pi.
+        ("arch/aarch64/mod.rs", 18),
+        ("arch/aarch64/programs.rs", 2),
+        ("arch/aarch64/timer.rs", 3),
+        // The PC (B9).
+        ("arch/x86_64/cpu.rs", 6),
+        ("arch/x86_64/descriptors.rs", 2),
+        ("arch/x86_64/mod.rs", 15),
+        ("arch/x86_64/timer.rs", 1),
+        ("board/pc/port.rs", 2),
     ];
     let src = root().join("kernel/src");
     let mut dirs = vec![src.clone()];
@@ -876,7 +884,8 @@ fn no_new_unsafe_has_crept_in() {
             }
             let name = path.strip_prefix(&src).unwrap().display().to_string();
             // Never part of a real kernel.
-            if name.ends_with(".s") || name == "arch/sabotage.rs" || name == "arch/qemu.rs" {
+            if name.ends_with(".s") || name.ends_with("/sabotage.rs") || name.ends_with("/qemu.rs")
+            {
                 continue;
             }
             let text = fs::read_to_string(&path).unwrap();

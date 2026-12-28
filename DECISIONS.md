@@ -900,3 +900,30 @@ QEMU's firmware, and a tampered loader must be refused.
 Raza will try a VM on his Windows machine (VMware is the one he knows; not
 decided). QEMU stays the machine the tests run on; the VM is a check by hand
 at demos, from a disk image and a checklist.
+
+## D118. B9a details picked while building (agent, for Raza to check)
+- Layout: the Pi's processor and board code moved to `arch/aarch64` and
+  `board/pi`; the PC's is in `arch/x86_64` and `board/pc`. Memory, locks
+  and the page-table rules are shared; only how a table entry is written
+  differs, and both formats are tested on the Mac.
+- The loader carries the kernel inside it, so one signature will cover
+  both (D116). It checks the kernel file as strictly as a program, puts it
+  at physical 1 MB (it must end below 8 MB) and refuses anything that
+  would need fixing up after loading. It hands the kernel a list of free
+  memory, which the kernel checks.
+- The kernel uses the first 512 MB of a PC at most, as on the Pi.
+- Required besides NX, SMEP and SMAP: hardware random numbers (RDRAND),
+  since program layouts depend on them, and the interrupt controller in its
+  classic mode at its usual address. Also switched on: the kernel obeys
+  read-only pages, programs cannot read the cycle counter, and UMIP when
+  present. CET is not used: QEMU's processor lacks it, so it cannot be
+  tested.
+- Time: the cycle counter for the clock and the interrupt controller's
+  timer for the 10 ms tick, both measured against the old timer chip at
+  start.
+- Until programs run on the PC (B9b), it echoes typed keys.
+- `cargo pc` builds both and boots QEMU's PC. Tests boot QEMU's PC with its
+  UEFI firmware and leave it through its exit device.
+- Rust's two PC targets (`x86_64-unknown-none`, `x86_64-unknown-uefi`) were
+  added with `rustup`: Rust's own standard parts, no outside code.
+

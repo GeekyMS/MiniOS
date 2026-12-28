@@ -57,15 +57,34 @@ fn heap_starts_clean() -> bool {
     count_in_heap([JUNK; 8]) == 0
 }
 
+/// Where the test put junk in memory before boot. On a PC the firmware
+/// uses the memory below for itself, leaving its own leftovers.
+#[cfg(target_arch = "aarch64")]
+const JUNK_FROM: usize = 4 << 20;
+#[cfg(target_arch = "x86_64")]
+const JUNK_FROM: usize = 16 << 20;
+
 fn frames_start_clean() -> bool {
-    let Some(mut frame) = allocate_frame() else {
-        return false;
-    };
-    let clean = contents(&mut frame).iter().all(|&b| b == 0);
-    // The neighbour has not been handed out, so the junk is still there.
-    // Without it this check would prove nothing.
-    let junk_was_there = peek(frame.address() + FRAME_SIZE) == JUNK;
-    free_frame(frame);
+    // Every frame handed out on the way to the junk must be clean too.
+    let mut held = Vec::new();
+    let mut clean = true;
+    let mut junk_was_there = false;
+    while let Some(mut frame) = allocate_frame() {
+        clean &= contents(&mut frame).iter().all(|&b| b == 0);
+        let address = frame.address();
+        held.push(frame);
+        if address >= JUNK_FROM {
+            // The neighbour has not been handed out, so what was there
+            // before boot still is: the test's junk, or on a PC the
+            // firmware's leftovers. Without it this check would prove
+            // nothing.
+            junk_was_there = (0..FRAME_SIZE).any(|i| peek(address + FRAME_SIZE + i) != 0);
+            break;
+        }
+    }
+    for frame in held {
+        free_frame(frame);
+    }
     clean && junk_was_there
 }
 

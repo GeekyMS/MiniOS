@@ -16,7 +16,9 @@ shell is the only program that can read the keyboard, and starts each
 command with tickets for exactly what its line names (D94, D95). B8
 attacked every defense again, closed the ways to hog the machine, and made
 each defense below name the test that attacks it, checked by a test of its
-own (D104).** Nothing here counts as a defense until a test attacks it and
+own (D104). B9a starts the same kernel on a PC, through our own UEFI
+loader, and refuses a processor without NX, SMEP and SMAP (D111, D115);
+programs follow on the PC in B9b.** Nothing here counts as a defense until a test attacks it and
 the attack fails.
 
 Hardware facts below were written from general knowledge of the boards.
@@ -405,6 +407,43 @@ Known gaps:
   read a few words short; the thread that asks is not counted.
 - One more `unsafe` block, in test builds only: the memory scan reads
   kernel memory by address.
+
+## The PC (B9a)
+
+The same kernel now also starts on an x86-64 PC (D110), in QEMU, through our
+own UEFI loader (D111). On the PC so far: printing, faults, memory,
+threads, typed input. Programs, the disk, the IOMMU and Secure Boot come in
+B9b and B9c.
+
+| Attack | Defense | Status | Tests |
+|---|---|---|---|
+| Running on a processor that cannot keep data from running, or keep the kernel out of program memory | The kernel checks for NX, SMEP, SMAP and hardware random numbers first and refuses to start without them, saying why (D115) | Tested with QEMU processors that lack each one | `a_pc_without_the_protections_minios_needs_is_refused` |
+| The kernel running or touching program memory by mistake | SMEP and SMAP on, before anything else | Partial: on, checked by the self-check. Attacked once programs run on the PC (B9b) | `boot_leaves_the_pc_processor_in_the_promised_state` |
+| Writing kernel code, running kernel data | The same page rules as on the Pi, in the PC's format, audited at every boot; the kernel also obeys read-only pages (WP) | Tested; both formats also checked on the Mac | `the_pc_kernel_cannot_change_its_code_or_run_its_data`, `each_kind_of_access_has_exactly_its_rights_on_a_pc`, `the_audit_notices_broken_rules_on_a_pc` |
+| Running off a stack, or past the heap | Guard pages, and an emergency stack for faults that come with a broken stack: on a PC, running off a stack shows as a fault while handling a fault | Tested, kernel stack, thread stack and heap | `running_off_a_pc_stack_or_heap_is_caught`, `pc_faults_are_reported_and_stop_the_kernel` |
+| Leftovers from the firmware or an earlier system handed out | Frames wiped before first use and when freed | Tested with junk planted before boot and the firmware's own leftovers | `pc_kernel_memory_is_wiped_refused_and_big_enough` |
+| Crash reports giving away addresses | Release builds say only what kind of crash | Tested | `release_crash_reports_on_a_pc_give_nothing_away` |
+| Interrupts corrupting a thread's registers, threads disturbing each other | Every register an interrupt may change is saved; threads switch only on the scheduler core's decision | Tested | `pc_interrupts_leave_every_register_intact`, `pc_threads_share_the_processor_and_keep_out_of_each_others_way` |
+| A flood of typed input | Bounded work per interrupt; input held while the buffer is full | Tested: nothing lost, the kernel keeps up. In QEMU neither the hold nor asking again for leftover input is needed to pass (removing each changed nothing); kept for real serial chips | `a_flood_of_input_cannot_stall_the_pc_kernel` |
+| A tampered or malformed kernel file | The loader checks every part before copying it, refuses anything that would need fixing up after loading or lands outside 1 to 8 MB, and the kernel checks the loader's memory list | Tested on the Mac | `a_bad_kernel_is_refused`, `a_broken_handover_is_refused` |
+| Leftover processor features programs could use against the kernel | Floating point and vector units off, programs cannot read the cycle counter or performance counters, nor where the kernel's tables are (UMIP, when present) | Partial: on, checked by the self-check; attacked from programs in B9b | `boot_leaves_the_pc_processor_in_the_promised_state` |
+| `unsafe` spreading in the loader | Denied in the loader except its one firmware module | Tested | `the_loader_keeps_unsafe_to_its_firmware_module` |
+
+Known gaps:
+- **No return-address protection (CET) yet.** QEMU's processor does not
+  have it, so it could not be tested; D115 says to use it when present.
+- The cycle counter is used as the clock without checking that its speed
+  is constant ("invariant"). QEMU's does not say it is; on very old PCs
+  time could drift.
+- The interrupt controllers are assumed at their usual addresses (checked
+  for the local one) and in their classic mode; a PC whose firmware turned
+  on the newer mode (x2APIC) is refused. Reading the firmware's tables
+  (ACPI) comes with the IOMMU in B9c.
+- Other processor cores are left where the firmware parked them; no test
+  sends them into the kernel yet, as on the Pi.
+- The loader's temporary page tables and the handover page stay reserved
+  for good (about 30 KB).
+- Not tried on a real PC or a VM other than QEMU (D117).
 
 ## The GPU and DMA path (D38)
 

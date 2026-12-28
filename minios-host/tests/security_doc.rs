@@ -26,7 +26,14 @@ fn rust_files(dir: &Path, found: &mut Vec<PathBuf>) {
 /// The names of every test function in the project.
 fn test_names() -> Vec<String> {
     let mut files = Vec::new();
-    for dir in ["kernel", "minios-core", "minios-host", "minios-fat", "user"] {
+    for dir in [
+        "kernel",
+        "loader",
+        "minios-core",
+        "minios-host",
+        "minios-fat",
+        "user",
+    ] {
         rust_files(&root().join(dir), &mut files);
     }
     let mut names = Vec::new();

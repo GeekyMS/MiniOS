@@ -46,14 +46,7 @@ pub fn on_fault(fault: &Fault) -> ! {
     report(|| {
         println!("\nKERNEL FAULT: {}", fault.kind());
         if DETAILED {
-            println!("  at        {:#018x}", fault.pc);
-            println!("  address   {:#018x}", fault.address);
-            println!("  stack     {:#018x}", fault.sp);
-            println!("  syndrome  {:#018x}", fault.syndrome);
-            println!("  flags     {:#018x}", fault.flags);
-            for (i, value) in fault.x.iter().enumerate() {
-                println!("  x{i:<2}       {value:#018x}");
-            }
+            fault.details(&mut |name, value| println!("  {name:<9} {value:#018x}"));
         }
     })
 }

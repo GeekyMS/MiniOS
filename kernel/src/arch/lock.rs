@@ -6,11 +6,9 @@ use core::sync::atomic::{AtomicBool, Ordering};
 
 /// Runs `work` without being interrupted, so also without switching threads.
 pub fn without_interrupts<T>(work: impl FnOnce() -> T) -> T {
-    const INTERRUPTS: u64 = 1 << 7;
-    let before = super::daif();
-    super::set_daif(before | INTERRUPTS);
+    let before = super::interrupts_off();
     let result = work();
-    super::set_daif(before);
+    super::restore_interrupts(before);
     result
 }
 

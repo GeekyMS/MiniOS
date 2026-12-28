@@ -1,6 +1,11 @@
 [alias]
-# Boots the kernel in QEMU. Quit with Ctrl-C.
+# Boots the kernel in QEMU's Pi 3. Leave with Ctrl-A then X.
 kernel = "run -p kernel --target aarch64-unknown-none-softfloat"
+# Boots the kernel in QEMU's PC, through the UEFI loader (D111).
+pc = "run -p kernel --target x86_64-unknown-none"
 
 [target.aarch64-unknown-none-softfloat]
 runner = "kernel/run-qemu.sh"
+
+[target.x86_64-unknown-none]
+runner = "kernel/run-pc.sh"

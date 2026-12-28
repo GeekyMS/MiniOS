@@ -1,8 +1,13 @@
 //! Builds the page tables: the rules the processor checks on every memory
 //! access. This only computes numbers; `arch::memory` switches them on.
+//!
+//! The rules are the same on both processors; only how an entry is written
+//! differs (`Arm`, `X86`). Both are tested on the Mac.
+use core::marker::PhantomData;
 use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
-/// Physical address `p` is at `KERNEL_BASE + p` for the kernel (D56).
+/// Physical address `p` is at `KERNEL_BASE + p` for the kernel (D56). On
+/// the PC this is the last of the 512 top-level entries.
 pub const KERNEL_BASE: usize = 0xffff_ff80_0000_0000;
 
 pub const PAGE: usize = 4096;
@@ -10,23 +15,6 @@ pub const BLOCK: usize = 2 << 20;
 const ENTRIES: usize = 512;
 /// Programs live below this address, the kernel far above it.
 pub const PROGRAM_END: usize = 1 << 39;
-
-const VALID: u64 = 1;
-/// A link to another table, or at the last level a page.
-const TABLE_OR_PAGE: u64 = 0b11;
-const FOR_PROGRAMS: u64 = 1 << 6;
-const READ_ONLY: u64 = 1 << 7;
-const SHARED: u64 = 0b11 << 8;
-const ACCESSED: u64 = 1 << 10;
-/// Belongs to one program's address-space number, not to everyone.
-const NOT_GLOBAL: u64 = 1 << 11;
-const NO_KERNEL_RUN: u64 = 1 << 53;
-const NO_PROGRAM_RUN: u64 = 1 << 54;
-/// On a link: nothing below it may run as kernel code.
-const NO_KERNEL_RUN_BELOW: u64 = 1 << 59;
-const ADDRESS: u64 = 0x0000_ffff_ffff_f000;
-/// Which memory type in MAIR_EL1 (set in `boot.s`): 0 normal, 1 device.
-const DEVICE: u64 = 1 << 2;
 
 /// What the kernel may do with some memory. Programs get nothing, and
 /// nothing is both writable and runnable.
@@ -38,19 +26,6 @@ pub enum Access {
     Device,
 }
 
-impl Access {
-    fn bits(self) -> u64 {
-        let common = VALID | ACCESSED | SHARED | NO_PROGRAM_RUN;
-        common
-            | match self {
-                Access::Code => READ_ONLY,
-                Access::ReadOnly => READ_ONLY | NO_KERNEL_RUN,
-                Access::Data => NO_KERNEL_RUN,
-                Access::Device => NO_KERNEL_RUN | DEVICE,
-            }
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MapError {
     /// Not aligned to pages, or outside the range the tables cover.
@@ -59,21 +34,193 @@ pub enum MapError {
     OutOfTables,
 }
 
+/// How one processor writes the entries of the kernel's tables.
+pub trait Format {
+    /// The bits of an entry that hold an address.
+    const ADDRESS: u64;
+    /// A link to the table at `physical`.
+    fn link(physical: u64) -> u64;
+    /// Whether an entry above the last level links to another table.
+    fn is_link(entry: u64) -> bool;
+    /// Memory the kernel may use: 2 MB if `block`, else one page.
+    fn memory(physical: u64, access: Access, block: bool) -> u64;
+    fn is_valid(entry: u64) -> bool;
+    fn writable_and_runnable(entry: u64) -> bool;
+    fn open_to_programs(entry: u64) -> bool;
+}
+
+#[cfg(any(test, target_arch = "aarch64"))]
+/// The ARMv8-A format (Pi).
+pub struct Arm;
+
+#[cfg(any(test, target_arch = "aarch64"))]
+const VALID: u64 = 1;
+#[cfg(any(test, target_arch = "aarch64"))]
+/// A link to another table, or at the last level a page.
+const TABLE_OR_PAGE: u64 = 0b11;
+#[cfg(any(test, target_arch = "aarch64"))]
+const FOR_PROGRAMS: u64 = 1 << 6;
+#[cfg(any(test, target_arch = "aarch64"))]
+const READ_ONLY: u64 = 1 << 7;
+#[cfg(any(test, target_arch = "aarch64"))]
+const SHARED: u64 = 0b11 << 8;
+#[cfg(any(test, target_arch = "aarch64"))]
+const ACCESSED: u64 = 1 << 10;
+#[cfg(any(test, target_arch = "aarch64"))]
+/// Belongs to one program's address-space number, not to everyone.
+#[cfg(any(test, programs))]
+const NOT_GLOBAL: u64 = 1 << 11;
+#[cfg(any(test, target_arch = "aarch64"))]
+const NO_KERNEL_RUN: u64 = 1 << 53;
+#[cfg(any(test, target_arch = "aarch64"))]
+const NO_PROGRAM_RUN: u64 = 1 << 54;
+#[cfg(any(test, target_arch = "aarch64"))]
+/// On a link: nothing below it may run as kernel code.
+#[cfg(any(test, programs))]
+const NO_KERNEL_RUN_BELOW: u64 = 1 << 59;
+#[cfg(any(test, target_arch = "aarch64"))]
+const ADDRESS: u64 = 0x0000_ffff_ffff_f000;
+#[cfg(any(test, target_arch = "aarch64"))]
+/// Which memory type in MAIR_EL1 (set in `boot.s`): 0 normal, 1 device.
+const DEVICE: u64 = 1 << 2;
+
+#[cfg(any(test, target_arch = "aarch64"))]
+impl Format for Arm {
+    const ADDRESS: u64 = ADDRESS;
+
+    fn link(physical: u64) -> u64 {
+        (physical & ADDRESS) | TABLE_OR_PAGE
+    }
+
+    fn is_link(entry: u64) -> bool {
+        entry & TABLE_OR_PAGE == TABLE_OR_PAGE
+    }
+
+    fn memory(physical: u64, access: Access, block: bool) -> u64 {
+        let kind = if block { VALID } else { TABLE_OR_PAGE };
+        (physical & ADDRESS) | access_bits(access) | kind
+    }
+
+    fn is_valid(entry: u64) -> bool {
+        entry & VALID != 0
+    }
+
+    fn writable_and_runnable(entry: u64) -> bool {
+        entry & READ_ONLY == 0 && entry & NO_KERNEL_RUN == 0
+    }
+
+    fn open_to_programs(entry: u64) -> bool {
+        entry & FOR_PROGRAMS != 0 || entry & NO_PROGRAM_RUN == 0
+    }
+}
+
+#[cfg(any(test, target_arch = "aarch64"))]
+fn access_bits(access: Access) -> u64 {
+    let common = VALID | ACCESSED | SHARED | NO_PROGRAM_RUN;
+    common
+        | match access {
+            Access::Code => READ_ONLY,
+            Access::ReadOnly => READ_ONLY | NO_KERNEL_RUN,
+            Access::Data => NO_KERNEL_RUN,
+            Access::Device => NO_KERNEL_RUN | DEVICE,
+        }
+}
+
+#[cfg(any(test, target_arch = "x86_64"))]
+/// The x86-64 format (PC).
+pub struct X86;
+
+#[cfg(any(test, target_arch = "x86_64"))]
+mod x86 {
+    pub const PRESENT: u64 = 1;
+    pub const WRITABLE: u64 = 1 << 1;
+    pub const FOR_PROGRAMS: u64 = 1 << 2;
+    /// With `NO_CACHE`: device memory, never cached.
+    pub const WRITE_THROUGH: u64 = 1 << 3;
+    pub const NO_CACHE: u64 = 1 << 4;
+    /// Set by the processor when it uses an entry.
+    pub const ACCESSED: u64 = 1 << 5;
+    /// Above the last level: 2 MB of memory instead of a link.
+    pub const BIG: u64 = 1 << 7;
+    /// Kept when the processor switches to a program's tables.
+    pub const GLOBAL: u64 = 1 << 8;
+    pub const NO_RUN: u64 = 1 << 63;
+    pub const ADDRESS: u64 = 0x000f_ffff_ffff_f000;
+}
+
+#[cfg(any(test, target_arch = "x86_64"))]
+impl Format for X86 {
+    const ADDRESS: u64 = x86::ADDRESS;
+
+    fn link(physical: u64) -> u64 {
+        (physical & x86::ADDRESS) | x86::PRESENT | x86::WRITABLE
+    }
+
+    fn is_link(entry: u64) -> bool {
+        entry & x86::PRESENT != 0 && entry & x86::BIG == 0
+    }
+
+    fn memory(physical: u64, access: Access, block: bool) -> u64 {
+        use x86::*;
+        let size = if block { BIG } else { 0 };
+        (physical & ADDRESS)
+            | PRESENT
+            | GLOBAL
+            | size
+            | match access {
+                Access::Code => 0,
+                Access::ReadOnly => NO_RUN,
+                Access::Data => WRITABLE | NO_RUN,
+                Access::Device => WRITABLE | NO_RUN | WRITE_THROUGH | NO_CACHE,
+            }
+    }
+
+    fn is_valid(entry: u64) -> bool {
+        entry & x86::PRESENT != 0
+    }
+
+    fn writable_and_runnable(entry: u64) -> bool {
+        entry & x86::WRITABLE != 0 && entry & x86::NO_RUN == 0
+    }
+
+    fn open_to_programs(entry: u64) -> bool {
+        entry & x86::FOR_PROGRAMS != 0
+    }
+}
+
+/// The PC's top-table entry that gives the kernel its half: a link to the
+/// table at `physical`.
+#[cfg(target_arch = "x86_64")]
+pub fn kernel_half(physical: usize) -> u64 {
+    X86::link(physical as u64)
+}
+
+/// The format of the processor the kernel is built for.
+#[cfg_attr(test, allow(dead_code))]
+#[cfg(target_arch = "x86_64")]
+pub type KernelTables<const N: usize> = Tables<X86, N>;
+#[cfg_attr(test, allow(dead_code))]
+#[cfg(not(target_arch = "x86_64"))]
+pub type KernelTables<const N: usize> = Tables<Arm, N>;
+
 #[repr(C, align(4096))]
 struct Table([AtomicU64; ENTRIES]);
 
-/// A fixed set of `N` tables. Table 0 is the top one.
+/// A fixed set of `N` tables. Table 0 is the one for 1 GB steps: the top
+/// on the Pi, the one below the top on the PC.
 #[repr(C)]
-pub struct Tables<const N: usize> {
+pub struct Tables<F, const N: usize> {
     tables: [Table; N],
     used: AtomicUsize,
+    format: PhantomData<F>,
 }
 
-impl<const N: usize> Tables<N> {
+impl<F: Format, const N: usize> Tables<F, N> {
     pub const fn new() -> Self {
         Self {
             tables: [const { Table([const { AtomicU64::new(0) }; ENTRIES]) }; N],
             used: AtomicUsize::new(1),
+            format: PhantomData,
         }
     }
 
@@ -89,8 +236,8 @@ impl<const N: usize> Tables<N> {
     /// The table an entry links to.
     fn follow(&self, entry: u64) -> Option<usize> {
         let offset =
-            ((entry & ADDRESS) as usize).checked_sub(self.physical() & ADDRESS as usize)?;
-        (entry & TABLE_OR_PAGE == TABLE_OR_PAGE && offset / PAGE < N).then_some(offset / PAGE)
+            ((entry & F::ADDRESS) as usize).checked_sub(self.physical() & F::ADDRESS as usize)?;
+        (F::is_link(entry) && offset / PAGE < N).then_some(offset / PAGE)
     }
 
     /// The next table down, created if it is not there yet.
@@ -105,8 +252,10 @@ impl<const N: usize> Tables<N> {
             return Err(MapError::OutOfTables);
         }
         self.used.store(new + 1, Ordering::Relaxed);
-        let address = (self.physical() + new * PAGE) as u64 & ADDRESS;
-        entry.store(address | TABLE_OR_PAGE, Ordering::Relaxed);
+        entry.store(
+            F::link((self.physical() + new * PAGE) as u64),
+            Ordering::Relaxed,
+        );
         Ok(new)
     }
 
@@ -138,21 +287,20 @@ impl<const N: usize> Tables<N> {
             let index = (at >> 21) % ENTRIES;
             let whole_block =
                 at.is_multiple_of(BLOCK) && from.is_multiple_of(BLOCK) && size - done >= BLOCK;
-            let (entry, step, kind) = if whole_block {
-                (self.entry(level_2, index), BLOCK, 0)
+            let (entry, step) = if whole_block {
+                (self.entry(level_2, index), BLOCK)
             } else {
                 let level_3 = self.descend(level_2, index)?;
-                (
-                    self.entry(level_3, (at >> 12) % ENTRIES),
-                    PAGE,
-                    TABLE_OR_PAGE,
-                )
+                (self.entry(level_3, (at >> 12) % ENTRIES), PAGE)
             };
             let entry = entry.ok_or(MapError::BadAddress)?;
             if entry.load(Ordering::Relaxed) != 0 {
                 return Err(MapError::AlreadyMapped);
             }
-            entry.store(from as u64 | access.bits() | kind, Ordering::Relaxed);
+            entry.store(
+                F::memory(from as u64, access, step == BLOCK),
+                Ordering::Relaxed,
+            );
             done += step;
         }
         Ok(())
@@ -172,7 +320,7 @@ impl<const N: usize> Tables<N> {
             .ok_or(MapError::BadAddress)?;
         let value = match physical {
             Some(p) if p.is_multiple_of(PAGE) && p < ENTRIES << 30 => {
-                p as u64 | Access::Data.bits() | TABLE_OR_PAGE
+                F::memory(p as u64, Access::Data, false)
             }
             Some(_) => return Err(MapError::BadAddress),
             None => 0,
@@ -181,32 +329,41 @@ impl<const N: usize> Tables<N> {
         Ok(())
     }
 
-    /// Goes through the finished tables and checks that no memory is both
-    /// writable and runnable, and that programs can reach none of it.
+    /// Goes through the finished tables the way the processor would and
+    /// checks that no memory is both writable and runnable, and that
+    /// programs can reach none of it.
     pub fn audit(&self) -> Result<(), &'static str> {
-        for table in &self.tables {
-            for entry in &table.0 {
-                let entry = entry.load(Ordering::Relaxed);
-                if entry & VALID == 0 || is_link(entry) {
-                    continue;
-                }
-                if entry & READ_ONLY == 0 && entry & NO_KERNEL_RUN == 0 {
-                    return Err("memory that is both writable and runnable");
-                }
-                if entry & FOR_PROGRAMS != 0 || entry & NO_PROGRAM_RUN == 0 {
-                    return Err("kernel memory open to programs");
-                }
+        self.audit_table(0, 1)
+    }
+
+    fn audit_table(&self, table: usize, level: u32) -> Result<(), &'static str> {
+        let Some(entries) = self.tables.get(table) else {
+            return Err("a link to a table that does not exist");
+        };
+        for entry in &entries.0 {
+            let entry = entry.load(Ordering::Relaxed);
+            if !F::is_valid(entry) {
+                continue;
+            }
+            if level < 3 && F::is_link(entry) {
+                let below = self
+                    .follow(entry)
+                    .ok_or("a link to a table that is not the kernel's")?;
+                self.audit_table(below, level + 1)?;
+                continue;
+            }
+            if F::writable_and_runnable(entry) {
+                return Err("memory that is both writable and runnable");
+            }
+            if F::open_to_programs(entry) {
+                return Err("kernel memory open to programs");
             }
         }
         Ok(())
     }
 }
 
-/// Links have no permission bits of their own; memory always does.
-fn is_link(entry: u64) -> bool {
-    entry & !ADDRESS == TABLE_OR_PAGE
-}
-
+#[cfg(any(test, programs))]
 /// What a program may do with one of its pages. Nothing is both writable
 /// and runnable, and the kernel may never run any of it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -217,6 +374,7 @@ pub enum ProgramAccess {
     ReadOnly,
 }
 
+#[cfg(any(test, programs))]
 impl ProgramAccess {
     fn bits(self) -> u64 {
         let common =
@@ -230,27 +388,32 @@ impl ProgramAccess {
     }
 }
 
+#[cfg(any(test, programs))]
 /// Which entry of a program table at `level` (1 to 3) covers an address.
 pub fn index(address: usize, level: u32) -> usize {
     (address >> (12 + 9 * (3 - level.min(3)))) % ENTRIES
 }
 
+#[cfg(any(test, programs))]
 /// A program table entry mapping one page.
 pub fn program_page(physical: usize, access: ProgramAccess) -> u64 {
     (physical as u64 & ADDRESS) | access.bits()
 }
 
+#[cfg(any(test, programs))]
 /// A program table entry linking to the next table down.
 pub fn program_link(physical: usize) -> u64 {
     (physical as u64 & ADDRESS) | TABLE_OR_PAGE | NO_KERNEL_RUN_BELOW
 }
 
+#[cfg(any(test, programs))]
 /// Where a program table entry links to, if it is a link.
 pub fn link_target(entry: u64) -> Option<usize> {
     (entry & !ADDRESS == (TABLE_OR_PAGE | NO_KERNEL_RUN_BELOW))
         .then_some((entry & ADDRESS) as usize)
 }
 
+#[cfg(any(test, programs))]
 /// Checks one page entry of a program's tables, and returns where it points.
 pub fn check_program_page(entry: u64) -> Result<usize, &'static str> {
     let physical = (entry & ADDRESS) as usize;
@@ -283,7 +446,7 @@ mod tests {
 
     const GB: usize = 1 << 30;
 
-    impl<const N: usize> Tables<N> {
+    impl<F: Format, const N: usize> Tables<F, N> {
         /// Looks an address up the way the processor does.
         fn look_up(&self, at: usize) -> Option<(usize, u64)> {
             let mut table = 0;
@@ -291,11 +454,11 @@ mod tests {
                 let entry = self
                     .entry(table, (at >> shift) % ENTRIES)?
                     .load(Ordering::Relaxed);
-                if entry & VALID == 0 {
+                if !F::is_valid(entry) {
                     return None;
                 }
-                if shift == 12 || entry & TABLE_OR_PAGE == VALID {
-                    let base = (entry & ADDRESS) as usize;
+                if shift == 12 || !F::is_link(entry) {
+                    let base = (entry & F::ADDRESS) as usize;
                     return Some((base + at % (1 << shift), entry));
                 }
                 table = self.follow(entry)?;
@@ -306,7 +469,12 @@ mod tests {
 
     #[test]
     fn mapped_memory_translates_and_everything_else_does_not() {
-        let t = Box::new(Tables::<6>::new());
+        mapped_memory_translates_and_everything_else_does_not_in::<Arm>();
+        mapped_memory_translates_and_everything_else_does_not_in::<X86>();
+    }
+
+    fn mapped_memory_translates_and_everything_else_does_not_in<F: Format>() {
+        let t = Box::new(Tables::<F, 6>::new());
         t.map(0x8_0000, 0x9_0000, Access::Code).unwrap();
         t.map(BLOCK - PAGE, 3 * BLOCK + PAGE, Access::Data).unwrap();
         t.map(GB, GB + PAGE, Access::Device).unwrap();
@@ -329,7 +497,12 @@ mod tests {
 
     #[test]
     fn memory_can_appear_somewhere_else_too() {
-        let t = Box::new(Tables::<6>::new());
+        memory_can_appear_somewhere_else_too_in::<Arm>();
+        memory_can_appear_somewhere_else_too_in::<X86>();
+    }
+
+    fn memory_can_appear_somewhere_else_too_in<F: Format>() {
+        let t = Box::new(Tables::<F, 6>::new());
         t.map(0, 2 * BLOCK, Access::Data).unwrap();
         // Lines up with a block here but not there, so it must use pages.
         t.map_at(GB, BLOCK + PAGE, 2 * BLOCK, Access::Data).unwrap();
@@ -347,7 +520,7 @@ mod tests {
 
     #[test]
     fn each_kind_of_access_has_exactly_its_rights() {
-        let t = Box::new(Tables::<3>::new());
+        let t = Box::new(Tables::<Arm, 3>::new());
         use Access::*;
         for (i, (access, writable, runnable, device)) in [
             (Code, false, true, false),
@@ -370,7 +543,12 @@ mod tests {
 
     #[test]
     fn bad_requests_are_errors() {
-        let t = Box::new(Tables::<3>::new());
+        bad_requests_are_errors_in::<Arm>();
+        bad_requests_are_errors_in::<X86>();
+    }
+
+    fn bad_requests_are_errors_in<F: Format>() {
+        let t = Box::new(Tables::<F, 3>::new());
         assert_eq!(t.map(1, PAGE, Access::Data), Err(MapError::BadAddress));
         assert_eq!(
             t.map(512 * GB, 512 * GB + PAGE, Access::Data),
@@ -393,13 +571,18 @@ mod tests {
 
     #[test]
     fn the_window_shows_one_page_at_a_time() {
-        let t = Box::new(Tables::<3>::new());
+        the_window_shows_one_page_at_a_time_in::<Arm>();
+        the_window_shows_one_page_at_a_time_in::<X86>();
+    }
+
+    fn the_window_shows_one_page_at_a_time_in<F: Format>() {
+        let t = Box::new(Tables::<F, 3>::new());
         t.set_window(5 * PAGE, None).unwrap();
         assert_eq!(t.look_up(5 * PAGE), None);
         t.set_window(5 * PAGE, Some(7 * PAGE)).unwrap();
         let (at, entry) = t.look_up(5 * PAGE + 3).unwrap();
         assert_eq!(at, 7 * PAGE + 3);
-        assert_eq!(entry & !ADDRESS, Access::Data.bits() | TABLE_OR_PAGE);
+        assert_eq!(entry, F::memory(7 * PAGE as u64, Access::Data, false));
         t.audit().unwrap();
         t.set_window(5 * PAGE, Some(8 * PAGE)).unwrap();
         assert_eq!(t.look_up(5 * PAGE).unwrap().0, 8 * PAGE);
@@ -413,7 +596,7 @@ mod tests {
             Err(MapError::BadAddress)
         );
         // Never over a block of ordinary kernel memory.
-        let t = Box::new(Tables::<3>::new());
+        let t = Box::new(Tables::<F, 3>::new());
         t.map(0, BLOCK, Access::Code).unwrap();
         assert_eq!(t.set_window(0, None), Err(MapError::AlreadyMapped));
     }
@@ -467,16 +650,88 @@ mod tests {
     #[test]
     fn the_audit_notices_broken_rules() {
         for (bad, why) in [
-            (Access::Data.bits() & !NO_KERNEL_RUN, "both writable"),
-            (Access::Data.bits() | FOR_PROGRAMS, "open to programs"),
-            (Access::Code.bits() & !NO_PROGRAM_RUN, "open to programs"),
+            (access_bits(Access::Data) & !NO_KERNEL_RUN, "both writable"),
+            (access_bits(Access::Data) | FOR_PROGRAMS, "open to programs"),
+            (
+                access_bits(Access::Code) & !NO_PROGRAM_RUN,
+                "open to programs",
+            ),
         ] {
-            let t = Box::new(Tables::<3>::new());
+            let t = Box::new(Tables::<Arm, 3>::new());
             t.map(0, PAGE, Access::Code).unwrap();
             t.entry(2, 5)
                 .unwrap()
                 .store(bad | TABLE_OR_PAGE, Ordering::Relaxed);
             assert!(t.audit().unwrap_err().contains(why));
         }
+    }
+
+    #[test]
+    fn each_kind_of_access_has_exactly_its_rights_on_a_pc() {
+        use x86::*;
+        let t = Box::new(Tables::<X86, 3>::new());
+        for (i, (access, writable, runnable, device)) in [
+            (Access::Code, false, true, false),
+            (Access::ReadOnly, false, false, false),
+            (Access::Data, true, false, false),
+            (Access::Device, true, false, true),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            t.map(i * PAGE, (i + 1) * PAGE, access).unwrap();
+            let (_, e) = t.look_up(i * PAGE).unwrap();
+            assert_eq!(e & WRITABLE != 0, writable, "{access:?}");
+            assert_eq!(e & NO_RUN == 0, runnable, "{access:?}");
+            assert_eq!(e & (NO_CACHE | WRITE_THROUGH) != 0, device, "{access:?}");
+            assert_eq!(e & FOR_PROGRAMS, 0, "open to programs: {access:?}");
+            assert_ne!(e & GLOBAL, 0, "not kept across switches: {access:?}");
+            // A last-level page never has the size bit, which means
+            // something else there.
+            assert_eq!(e & BIG, 0, "{access:?}");
+        }
+        t.map(BLOCK, 2 * BLOCK, Access::Data).unwrap();
+        assert_ne!(t.look_up(BLOCK).unwrap().1 & BIG, 0);
+        t.audit().unwrap();
+    }
+
+    #[test]
+    fn the_audit_notices_broken_rules_on_a_pc() {
+        use x86::*;
+        let data = X86::memory(0, Access::Data, false);
+        for (bad, why) in [
+            (data & !NO_RUN, "both writable"),
+            (data | FOR_PROGRAMS, "open to programs"),
+            (
+                X86::memory(0, Access::Code, false) | WRITABLE,
+                "both writable",
+            ),
+        ] {
+            let t = Box::new(Tables::<X86, 3>::new());
+            t.map(0, PAGE, Access::Code).unwrap();
+            t.entry(2, 5).unwrap().store(bad, Ordering::Relaxed);
+            assert!(t.audit().unwrap_err().contains(why), "{why}");
+        }
+        // A 2 MB block can be broken too.
+        let t = Box::new(Tables::<X86, 3>::new());
+        t.map(0, BLOCK, Access::Data).unwrap();
+        t.entry(1, 0).unwrap().fetch_and(!NO_RUN, Ordering::Relaxed);
+        assert!(t.audit().unwrap_err().contains("both writable"));
+    }
+
+    #[test]
+    fn the_processor_marking_links_as_used_changes_nothing() {
+        // The PC's processor sets a bit in every entry it walks through.
+        let t = Box::new(Tables::<X86, 3>::new());
+        t.map(0, PAGE, Access::Code).unwrap();
+        for table in 0..2 {
+            t.entry(table, 0)
+                .unwrap()
+                .fetch_or(x86::ACCESSED, Ordering::Relaxed);
+        }
+        assert_eq!(t.look_up(5).unwrap().0, 5);
+        t.audit().unwrap();
+        t.map(PAGE, 2 * PAGE, Access::Data).unwrap();
+        assert_eq!(t.look_up(PAGE + 5).unwrap().0, PAGE + 5);
     }
 }

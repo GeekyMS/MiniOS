@@ -26,13 +26,13 @@ impl Write for Serial {
 pub fn print(args: fmt::Arguments) {
     // WHY: the idle loop gets the processor back only when no thread wants
     // it. Holding the line while threads wait for it would stop them all.
-    #[cfg(not(feature = "pi4"))]
+    #[cfg(threads)]
     if crate::threads::idle_is_running() {
         print_now(args);
         return;
     }
     while BUSY.swap(true, Ordering::Acquire) {
-        #[cfg(not(feature = "pi4"))]
+        #[cfg(threads)]
         crate::threads::give_way();
     }
     print_now(args);

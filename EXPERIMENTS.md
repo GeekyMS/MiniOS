@@ -736,3 +736,69 @@ My own mistakes, found and fixed:
 
 Not tried: a real Pi 3, a real keyboard, and a guided fuzzer (undecided,
 D102).
+
+## B9a — the kernel starts on a PC
+
+**Tests: 264 passing** (86 core, 71 kernel logic on the Mac, 5 loader logic
+on the Mac, 28 that boot the Pi kernel, 12 that boot the PC kernel, 11
+shell line editing, 11 disk reader, 14 host, 12 simulator-driven, 12 real
+processes, 2 that check `SECURITY.md`).
+
+Before writing anything, a 3 KB UEFI test program checked the plan:
+QEMU's PC firmware starts it in about 2 seconds on this Mac. QEMU's
+processor (`max`) has NX, SMEP, SMAP, UMIP and RDRAND, but no CET and no
+"invariant" cycle counter; the firmware leaves the interrupt controller in
+its classic mode at 0xFEE00000. `qemu64` lacks SMEP, SMAP and RDRAND.
+
+The release build, booted in QEMU's PC, with two lines typed:
+
+```
+MiniOS loader
+hello from MiniOS
+board: PC, privilege level: ring 0
+memory: 23 MB for the kernel, 480 MB for programs, kernel heap 0 bytes used
+no programs on this machine yet (B9b); typed keys come back
+hello from the keyboard
+this is MiniOS on a PC
+```
+
+Ready 1.3 s after QEMU starts. The loader and kernel together are one
+342 KB file. On `qemu64`:
+
+```
+MiniOS loader
+MiniOS cannot run safely on this processor: it cannot stop the kernel from running program code (no SMEP)
+```
+
+The kernel started on the first boot. Between 8 and 32 MB the firmware
+keeps 1 MB for itself, so the kernel has 23 MB there.
+
+Broken on purpose, each in its own copy:
+
+| Defense removed | Caught by |
+|---|---|
+| SMEP not switched on | Self-check: `FAIL the kernel cannot run program code` |
+| No emergency stack for a fault while handling a fault | Stack overflow test: the machine never reported anything |
+| PC data pages runnable | The kernel's own audit at boot: `KERNEL PANIC` (memory rules) |
+| Serial input not asked for again when some is left in the port | **Not caught**: the flood test still passed |
+| Serial input not held while the buffer is full | **Not caught**: the flood test still passed |
+
+Why the last two pass is my reading, not checked in QEMU's source: its
+serial port seems to push back on the sender when full, and to raise the
+interrupt again on every change. A real 16550 chip, as I understand it,
+raises it once (it is an edge), so both are kept, and recorded in
+`SECURITY.md` as untested.
+
+Found along the way:
+1. The memory check expected the test's junk next to the first frame it is
+   given. On the PC the firmware works in that memory and leaves its own
+   leftovers (the neighbour held 0xe8, not 0xaa). The check now takes
+   frames until it reaches the junk, checks each one is clean, and accepts
+   any leftover in the neighbour, the test's or the firmware's.
+2. The thread crash tests were started by the Pi's demo, which the PC does
+   not have yet, so the PC ran on without crashing. Moved to the shared
+   test code.
+3. The SECURITY.md checker did not look in the loader's folder, so it
+   reported the loader's tests as missing. It now does.
+
+Not tried: VMware or another VM (D117), a real PC, other processor cores.

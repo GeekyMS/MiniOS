@@ -296,16 +296,6 @@ pub fn start() -> Result<(), &'static str> {
     Ok(())
 }
 
-/// What the first switch to a new thread loads: registers x19 to x30. See
-/// `context.s`.
-fn first_frame(entry: Entry, argument: usize) -> [usize; 12] {
-    let mut registers = [0; 12];
-    registers[0] = entry as usize;
-    registers[1] = argument;
-    registers[11] = arch::thread_start();
-    registers
-}
-
 /// Adds a thread, or says why not. Running out of threads or memory is
 /// refused, never a crash (D57).
 pub fn spawn(name: &str, nice: i8, entry: Entry, argument: usize) -> Result<ProcId, ManagerError> {
@@ -313,7 +303,7 @@ pub fn spawn(name: &str, nice: i8, entry: Entry, argument: usize) -> Result<Proc
     without_interrupts(|| {
         let handle = processor(|p| {
             let (slot, handle) = p.slots.claim()?;
-            let frame = first_frame(entry, argument);
+            let frame = arch::first_frame(entry, argument);
             let ready = p.stacks.get_mut(slot).and_then(|stack| {
                 stack.memory()?.last_chunk_mut().map(|m| *m = frame)?;
                 PAUSED

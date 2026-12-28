@@ -3,8 +3,9 @@
 MiniOS is a small operating system written in Rust, built from scratch with
 security as its core purpose: every part is designed with the attacks in
 [SECURITY.md](SECURITY.md) in mind, and no defense counts until a test has
-attacked it. It boots on a Raspberry Pi 3 (in QEMU for now), and an x86-64 PC
-is the final target.
+attacked it. It boots on a Raspberry Pi 3 and on an x86-64 PC, the final
+target, both in QEMU for now. The PC version starts but runs no programs
+yet.
 
 It grew out of an H230 project in two parts:
 
@@ -21,8 +22,10 @@ It grew out of an H230 project in two parts:
   names. All of it has been attacked again and hardened (B8): waiting costs
   nothing, a server that never answers or a program that prints without
   end cannot stall the rest, and every defense in SECURITY.md names the
-  test that attacks it. Next: the x86-64 PC (B9). See [PLAN.md](PLAN.md)
-  for the milestones and their status.
+  test that attacks it. The same kernel now starts on an x86-64 PC
+  through its own UEFI loader, and refuses a processor without the
+  protections it relies on (B9a). Next: programs on the PC (B9b). See
+  [PLAN.md](PLAN.md) for the milestones and their status.
 
 ## Layout
 
@@ -32,7 +35,10 @@ It grew out of an H230 project in two parts:
 - `minios-fat/`: the FAT32 disk reader, used by the file system program and
   tested on the Mac. No `unsafe`. It also builds the disk and SD card images
   for the kernel and the tests.
-- `kernel/`: the bare-metal Raspberry Pi kernel.
+- `kernel/`: the bare-metal kernel, for the Raspberry Pi and the PC. The
+  processor- and board-specific parts are in `src/arch/` and `src/board/`,
+  one folder each.
+- `loader/`: the PC's UEFI loader, which carries the kernel inside it.
 - `user/`: programs that run on MiniOS, written in Rust (the file system,
   the shell and its commands, demos, and hostile programs for the tests).
   The kernel's build compiles them and carries them inside it.
@@ -99,12 +105,42 @@ A demo card image is made and put in the Pi 3's card slot each time.
 `MINIOS_CARD=<image> cargo kernel` uses your own image: it must be over
 2 GB, with the files in a FAT32 second partition.
 
+## Boot the PC kernel (B9)
+
+Needs `qemu-system-x86_64` (it comes with `brew install qemu`, with the UEFI
+firmware) and:
+
+```bash
+rustup target add x86_64-unknown-none x86_64-unknown-uefi
+```
+
+```bash
+cargo pc                       # QEMU's PC, through the UEFI loader
+MINIOS_CPU=qemu64 cargo pc     # an older processor: MiniOS refuses it
+```
+
+Until programs run on the PC (B9b), typed keys come back:
+
+```
+MiniOS loader
+hello from MiniOS
+board: PC, privilege level: ring 0
+memory: 23 MB for the kernel, 480 MB for programs, kernel heap 0 bytes used
+no programs on this machine yet (B9b); typed keys come back
+hello from the keyboard
+```
+
+Ctrl-A then X leaves QEMU. The file to put on another machine is
+`target/pc-loader/x86_64-unknown-uefi/debug/loader.efi`, as
+`EFI/BOOT/BOOTX64.EFI` on a FAT disk.
+
 ## Test
 
 ```bash
 cargo fmt --check
 cargo test --workspace
 cargo build -p minios-core -p kernel --target aarch64-unknown-none-softfloat
+cargo build -p kernel --target x86_64-unknown-none
 ```
 
 The tests include booting the kernel in QEMU with hostile programs, so QEMU
