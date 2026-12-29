@@ -927,3 +927,47 @@ at demos, from a disk image and a checklist.
 - Rust's two PC targets (`x86_64-unknown-none`, `x86_64-unknown-uefi`) were
   added with `rustup`: Rust's own standard parts, no outside code.
 
+
+## D119. The screen's letters are our own (Raza)
+The kernel draws text from a letter table written for MiniOS: 95 printable
+letters, 8×16 dots each. Nothing from outside, not even data. Raza wants
+more fonts later (a to-do in `PLAN.md`).
+**Rejected:** a free public-domain font (outside material); the old VGA
+text mode, where the graphics card draws the letters (modern UEFI-only PCs
+no longer have it).
+
+## D120. Programs reach the kernel through a software interrupt (Raza)
+A program's request is a software interrupt the processor sends to the
+kernel, switching to the kernel's own stack by itself; the kernel returns
+the same way.
+**Rejected for now:** the fast `syscall` instruction Linux and Windows use
+(the kernel must switch stacks by hand, and the way back has a known Intel
+quirk that let programs take over kernels in 2012). It can be revisited
+after B9 with speed figures, like D68.
+
+## D121. Programs' page tables hold only a door into the kernel (Raza)
+Against Meltdown, where some processors let a program read memory its page
+tables forbid: while a program runs, its tables hold only the small entry
+and exit code and what it needs, never the rest of the kernel. Each request
+or interrupt switches to the full tables and back. A test checks a
+program's tables for anything of the kernel's beyond the door. Spectre-type
+leaks are recorded as gaps: QEMU cannot reproduce them, so no test can
+attack them.
+**Rejected:** refusing processors that do not say they are immune (could
+refuse Raza's VM; unclear what QEMU reports); ignoring it.
+
+## D122. One shell, typed from the keyboard; serial input in test builds only (Raza)
+Output goes to both the screen and the serial line. Release builds read
+keys only from the keyboard; test builds read the serial line too, so the
+tests keep typing over it. Only the shell reads either (D96).
+**Rejected:** reading the serial line in every build (a second keyboard for
+whoever reaches the cable or the VM's serial port).
+
+## D123. B9b details (agent's picks, confirmed by Raza)
+- US keyboard layout only.
+- Screen memory is mapped for the kernel only; programs never draw on it
+  directly, only through the kernel's console (the PC version of D38).
+- Files come from the memory disk until the PC's own disk (B9c); the SD
+  card tests stay on the Pi.
+- Every Pi boot test, the B8 attack suite included, also runs on the PC
+  (D110).

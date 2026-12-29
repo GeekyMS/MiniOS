@@ -23,6 +23,9 @@ child processes) is complete.
 signed programs, signed boot, encrypted storage, multicore, signals, pipes,
 blocking I/O, SD card writes, HDMI output.
 
+**To do later (Raza):** more fonts for the screen, besides MiniOS's own
+letters (D119).
+
 **Alongside:** kernel tests run headless in QEMU. Once the board is
 available, demos also run on the Pi.
 
@@ -60,6 +63,19 @@ of its memory, the new one cannot use anything it was not given, everything
 a starter started ends with it and the memory comes back, and hostile
 programs fail with forged tickets, tickets they never had, too much memory,
 and starting without permission.
+
+## B9b decision brief (decided 2026-12-29: D119 to D123)
+
+Raza took the picks: MiniOS's own letters on the screen (more fonts later);
+programs reach the kernel through a software interrupt; programs' page
+tables hold only a door into the kernel, against Meltdown; one shell typed
+from the keyboard, with serial input in test builds only.
+
+**Done when** on QEMU's PC the shell and all its commands work from the
+keyboard with output on the screen (and over serial in test builds), the
+B8 attack suite gets the same results as on the Pi, a program's page
+tables are shown to hold nothing of the kernel beyond the door, and every
+Pi test keeps passing.
 
 ## B9 decision brief (decided 2026-12-28: D110 to D117, details D118)
 
