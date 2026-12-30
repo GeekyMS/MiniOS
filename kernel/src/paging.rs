@@ -271,6 +271,14 @@ pub fn kernel_half(physical: usize) -> u64 {
     X86::link(physical as u64)
 }
 
+/// The door's entry in every program's top table (D121): kernel-only, and
+/// marked used from the start, so the processor never changes it and the
+/// audit can expect it exactly (D125).
+#[cfg(target_arch = "x86_64")]
+pub fn door_link(physical: usize) -> u64 {
+    X86::link(physical as u64) | x86::ACCESSED
+}
+
 /// The format of the processor the kernel is built for.
 #[cfg_attr(test, allow(dead_code))]
 #[cfg(target_arch = "x86_64")]
@@ -521,12 +529,6 @@ fn link_target_in<F: Format>(entry: u64) -> Option<usize> {
 }
 
 #[cfg(any(test, programs))]
-/// Checks one page entry of a program's tables, and returns where it points.
-pub fn check_program_page(entry: u64) -> Result<usize, &'static str> {
-    check_program_page_in::<Kernel>(entry)
-}
-
-#[cfg(any(test, programs))]
 fn check_program_page_in<F: Format>(entry: u64) -> Result<usize, &'static str> {
     let physical = entry & F::ADDRESS;
     let rules = entry & !F::ADDRESS;
@@ -539,6 +541,139 @@ fn check_program_page_in<F: Format>(entry: u64) -> Result<usize, &'static str> {
         return Ok(physical as usize);
     }
     Err(F::program_page_fault(entry))
+}
+
+/// A program's page tables, as the audit sees them (D125).
+#[cfg(any(test, programs))]
+pub trait ProgramTables {
+    /// How many tables it owns. Table 0 is the top one.
+    fn count(&self) -> usize;
+    /// Where table `table` is.
+    fn address(&self, table: usize) -> usize;
+    /// Entry `at` of table `table`.
+    fn entry(&mut self, table: usize, at: usize) -> u64;
+    /// The frame and rules of the page the program holds at `address`.
+    fn expected(&self, address: usize) -> Option<(usize, ProgramAccess)>;
+    /// How many pages it holds.
+    fn pages(&self) -> usize;
+}
+
+/// The most tables a program's audit can follow: far more than the most a
+/// program can have (`layout`).
+#[cfg(any(test, programs))]
+const MAX_PROGRAM_TABLES: usize = 1024;
+
+#[cfg(any(test, programs))]
+#[cfg_attr(test, allow(dead_code))]
+/// Checks every entry of a program's tables against what it holds (D125):
+/// links only above the last level, each to a table it owns and reached
+/// only once; pages only at the last level, each exactly the frame and
+/// rules recorded for its address; every page it holds mapped, and every
+/// table it owns in use. On a PC the top table holds only the link down
+/// and `door`.
+pub fn audit_program_tables(
+    tables: &mut dyn ProgramTables,
+    door: Option<u64>,
+) -> Result<(), &'static str> {
+    audit_program_tables_in::<Kernel>(tables, door)
+}
+
+#[cfg(any(test, programs))]
+fn audit_program_tables_in<F: Format>(
+    t: &mut dyn ProgramTables,
+    door: Option<u64>,
+) -> Result<(), &'static str> {
+    let count = t.count();
+    if count == 0 || count > MAX_PROGRAM_TABLES {
+        return Err("more tables than the audit can follow");
+    }
+    let mut seen = [0u64; MAX_PROGRAM_TABLES / 64];
+    seen[0] = 1;
+    let mut pages = 0;
+    match door {
+        Some(door) => {
+            for at in 0..ENTRIES {
+                let entry = t.entry(0, at);
+                match at {
+                    0 => {
+                        let first = follow::<F>(t, &mut seen, entry)?;
+                        walk::<F>(t, &mut seen, first, 1, 0, &mut pages)?;
+                    }
+                    511 if entry == door => {}
+                    511 => return Err("the door into the kernel is not where it belongs"),
+                    _ if entry == 0 => {}
+                    _ => return Err("the top table holds more than the program and the door"),
+                }
+            }
+        }
+        None => walk::<F>(t, &mut seen, 0, 1, 0, &mut pages)?,
+    }
+    if pages != t.pages() {
+        return Err("a page the program holds is not in its tables");
+    }
+    if (0..count).any(|i| seen[i / 64] & (1 << (i % 64)) == 0) {
+        return Err("a table the program owns is not in use");
+    }
+    Ok(())
+}
+
+/// The table a link entry leads to, marked as reached.
+#[cfg(any(test, programs))]
+fn follow<F: Format>(
+    t: &mut dyn ProgramTables,
+    seen: &mut [u64],
+    entry: u64,
+) -> Result<usize, &'static str> {
+    let target =
+        link_target_in::<F>(entry).ok_or("a page or a broken entry where only links belong")?;
+    let table = (0..t.count())
+        .find(|&i| t.address(i) == target)
+        .ok_or("a link to a table the program does not own")?;
+    let bit = 1 << (table % 64);
+    if seen[table / 64] & bit != 0 {
+        return Err("a table linked twice, or a link back up");
+    }
+    seen[table / 64] |= bit;
+    Ok(table)
+}
+
+/// Checks the table at `level`, which covers the addresses from `base`.
+#[cfg(any(test, programs))]
+fn walk<F: Format>(
+    t: &mut dyn ProgramTables,
+    seen: &mut [u64],
+    table: usize,
+    level: u32,
+    base: usize,
+    pages: &mut usize,
+) -> Result<(), &'static str> {
+    for at in 0..ENTRIES {
+        let entry = t.entry(table, at);
+        if entry == 0 {
+            continue;
+        }
+        let address = base | at << (12 + 9 * (3 - level));
+        if level < 3 {
+            let next = follow::<F>(t, seen, entry)?;
+            walk::<F>(t, seen, next, level + 1, address, pages)?;
+            continue;
+        }
+        if link_target_in::<F>(entry).is_some() {
+            return Err("a link where only pages belong");
+        }
+        let frame = check_program_page_in::<F>(entry)?;
+        let (expected, access) = t
+            .expected(address)
+            .ok_or("a page at an address the program does not hold")?;
+        if frame != expected {
+            return Err("a page showing a frame that is not the program's own there");
+        }
+        if entry != F::program_page(frame as u64, access) {
+            return Err("a page with rules other than its part's");
+        }
+        *pages += 1;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -728,10 +863,10 @@ mod tests {
     fn program_pages_are_never_writable_and_runnable() {
         let code = program_page(3 * PAGE, ProgramAccess::Code);
         let data = program_page(4 * PAGE, ProgramAccess::Data);
-        assert_eq!(check_program_page(code), Ok(3 * PAGE));
-        assert_eq!(check_program_page(data), Ok(4 * PAGE));
+        assert_eq!(check_program_page_in::<Kernel>(code), Ok(3 * PAGE));
+        assert_eq!(check_program_page_in::<Kernel>(data), Ok(4 * PAGE));
         let constant = program_page(5 * PAGE, ProgramAccess::ReadOnly);
-        assert_eq!(check_program_page(constant), Ok(5 * PAGE));
+        assert_eq!(check_program_page_in::<Kernel>(constant), Ok(5 * PAGE));
         assert_ne!(constant & READ_ONLY, 0);
         assert_ne!(constant & NO_PROGRAM_RUN, 0);
         // Code: read-only for everyone, runnable only by the program.
@@ -754,7 +889,12 @@ mod tests {
             (data | DEVICE, "unexpected"),
             (0, "both writable"),
         ] {
-            assert!(check_program_page(bad).unwrap_err().contains(why), "{why}");
+            assert!(
+                check_program_page_in::<Kernel>(bad)
+                    .unwrap_err()
+                    .contains(why),
+                "{why}"
+            );
         }
         let link = program_link(9 * PAGE);
         assert_eq!(link_target(link), Some(9 * PAGE));
@@ -896,5 +1036,187 @@ mod tests {
         t.audit().unwrap();
         t.map(PAGE, 2 * PAGE, Access::Data).unwrap();
         assert_eq!(t.look_up(PAGE + 5).unwrap().0, PAGE + 5);
+    }
+
+    /// A program's tables, built right, for one processor's format: one
+    /// page each of code, data and constants at 1 GB, and on a PC the top
+    /// table with its door.
+    struct FakeProgram<F: Format> {
+        tables: Vec<[u64; ENTRIES]>,
+        pages: Vec<(usize, usize, ProgramAccess)>,
+        door: Option<u64>,
+        format: PhantomData<F>,
+    }
+
+    const DOOR_ENTRY: u64 = 0x7777_7003;
+    const FRAMES: usize = 0x4000_0000;
+
+    impl<F: Format> FakeProgram<F> {
+        fn new(with_door: bool) -> Self {
+            let mut p = Self {
+                tables: Vec::new(),
+                pages: Vec::new(),
+                door: with_door.then_some(DOOR_ENTRY),
+                format: PhantomData,
+            };
+            let first = if with_door {
+                let top = p.table();
+                let first = p.table();
+                p.tables[top][0] = p.link(first);
+                p.tables[top][511] = DOOR_ENTRY;
+                first
+            } else {
+                p.table()
+            };
+            let middle = p.table();
+            let last = p.table();
+            p.tables[first][1] = p.link(middle);
+            p.tables[middle][0] = p.link(last);
+            let all = [
+                ProgramAccess::Code,
+                ProgramAccess::Data,
+                ProgramAccess::ReadOnly,
+            ];
+            for (n, access) in all.into_iter().enumerate() {
+                let frame = FRAMES + n * PAGE;
+                p.tables[last][n] = F::program_page(frame as u64, access);
+                p.pages.push((GB + n * PAGE, frame, access));
+            }
+            p
+        }
+
+        fn table(&mut self) -> usize {
+            self.tables.push([0; ENTRIES]);
+            self.tables.len() - 1
+        }
+
+        fn link(&self, table: usize) -> u64 {
+            F::program_link(self.address(table) as u64)
+        }
+
+        /// The tables: 0 the top, then in the order made. The last one
+        /// holds the pages.
+        fn last(&self) -> usize {
+            self.tables.len() - 1
+        }
+
+        fn audit(&mut self) -> Result<(), &'static str> {
+            let door = self.door;
+            audit_program_tables_in::<F>(self, door)
+        }
+    }
+
+    impl<F: Format> ProgramTables for FakeProgram<F> {
+        fn count(&self) -> usize {
+            self.tables.len()
+        }
+        fn address(&self, table: usize) -> usize {
+            0x10_0000 + table * PAGE
+        }
+        fn entry(&mut self, table: usize, at: usize) -> u64 {
+            self.tables[table][at]
+        }
+        fn expected(&self, address: usize) -> Option<(usize, ProgramAccess)> {
+            self.pages
+                .iter()
+                .find(|p| p.0 == address)
+                .map(|&(_, frame, access)| (frame, access))
+        }
+        fn pages(&self) -> usize {
+            self.pages.len()
+        }
+    }
+
+    /// Every way the tables can be wrong, for one format. Each is
+    /// caught, with the reason given.
+    fn audit_catches_everything<F: Format>(with_door: bool) {
+        let good = || FakeProgram::<F>::new(with_door);
+        good().audit().unwrap();
+        let page = |n: usize, access| F::program_page((FRAMES + n * PAGE) as u64, access);
+        let check = |why: &str, change: &dyn Fn(&mut FakeProgram<F>)| {
+            let mut p = good();
+            change(&mut p);
+            let found = p
+                .audit()
+                .err()
+                .unwrap_or_else(|| panic!("{why:?}: not caught"));
+            assert!(found.contains(why), "{why:?}: got {found:?}");
+        };
+        let last = good().last();
+        let middle = last - 1;
+        // (a) A frame that is not the program's own.
+        check("not the program's own", &|p| {
+            p.tables[last][0] = F::program_page(0x5000_0000, ProgramAccess::Code)
+        });
+        // (b) One of its frames shown twice, in place of another.
+        check("not the program's own", &|p| {
+            p.tables[last][2] = page(1, ProgramAccess::ReadOnly)
+        });
+        // (c) The right frame with another part's rules.
+        check("rules other than", &|p| {
+            p.tables[last][1] = page(1, ProgramAccess::ReadOnly)
+        });
+        check("rules other than", &|p| {
+            p.tables[last][0] = page(0, ProgramAccess::Data)
+        });
+        // (d) A page where a link belongs: the program's own page would be
+        // read as one of its tables.
+        check("only links belong", &|p| {
+            p.tables[middle][1] = page(1, ProgramAccess::Data)
+        });
+        // A link where a page belongs: its table would be its memory.
+        check("only pages belong", &|p| {
+            let link = p.link(last);
+            p.tables[last][5] = link;
+        });
+        // (e) A table reached twice, or a link back up.
+        check("linked twice", &|p| {
+            let link = p.link(last);
+            p.tables[middle][1] = link;
+        });
+        check("linked twice", &|p| {
+            let link = p.link(middle);
+            p.tables[last - 1][7] = link;
+        });
+        check("does not own", &|p| {
+            p.tables[middle][1] = F::program_link(0x6000_0000);
+        });
+        // A page at an address it does not hold, and one it holds missing.
+        check("does not hold", &|p| {
+            p.tables[last][9] = page(1, ProgramAccess::Data)
+        });
+        check("not in its tables", &|p| p.tables[last][2] = 0);
+        // A table it owns that nothing links to.
+        check("not in use", &|p| {
+            p.table();
+        });
+        if with_door {
+            check("more than the program and the door", &|p| {
+                p.tables[0][5] = DOOR_ENTRY;
+            });
+            check("the door into the kernel", &|p| {
+                p.tables[0][511] = DOOR_ENTRY | 4;
+            });
+            check("only links belong", &|p| p.tables[0][0] = 0x1003);
+        }
+    }
+
+    #[test]
+    fn the_program_audit_catches_every_broken_table_on_a_pi() {
+        audit_catches_everything::<Arm>(false);
+    }
+
+    #[test]
+    fn the_program_audit_catches_every_broken_table_on_a_pc() {
+        audit_catches_everything::<X86>(true);
+    }
+
+    #[test]
+    fn the_program_audit_follows_only_what_it_can() {
+        let mut p = FakeProgram::<Arm>::new(false);
+        for _ in 0..MAX_PROGRAM_TABLES {
+            p.table();
+        }
+        assert!(p.audit().unwrap_err().contains("more tables"));
     }
 }

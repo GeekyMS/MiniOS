@@ -131,6 +131,9 @@ pub fn run_program(context: &mut Context, stack_guard: impl Fn(u64) -> bool) -> 
     if daif() & (1 << 7) != 0 {
         panic!("a program would run with interrupts off");
     }
+    // WHY: its page tables are written with ordinary stores; the processor
+    // is only sure to see the newest entries after a barrier (D125).
+    tables_changed();
     // SAFETY: `context` is borrowed for the whole call and laid out as
     // `user.s` expects. The program runs at EL0 under its own page tables,
     // which `space` built and audited, so it can only reach its own memory.

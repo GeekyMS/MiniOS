@@ -3,7 +3,9 @@
 //! test on the Mac checks those lines.
 use alloc::vec::Vec;
 
+use minios_core::manager::ManagerError;
 use minios_core::process::ProcId;
+use minios_core::process_table::TableError;
 
 use crate::arch::memory::{self, allocate_program_frame, free_program_frame, with_program_frame};
 use crate::arch::qemu;
@@ -12,6 +14,7 @@ use crate::board::rng;
 use crate::console::println;
 use crate::elf::ElfError;
 use crate::programs::{self, Outcome, StartError, Started};
+use crate::space::SpaceError;
 use crate::tickets::Ticket;
 use crate::{disk, keeper, talk, threads};
 
@@ -48,6 +51,11 @@ fn run(_: usize) {
         .collect();
     check("64 programs can run at once", naps.len() == 64);
     wait_for(&naps);
+    // Bigger still, for the same reason.
+    check(
+        "every limit reached at once leaves the kernel heap room to spare",
+        full_house(),
+    );
 
     let refused = programs::start("writable_code", LIMIT, &[]);
     check(
@@ -160,6 +168,44 @@ fn exited(started: &Result<Started, StartError>) -> Option<u64> {
 
 fn ended(started: &Result<Started, StartError>) -> Option<Outcome> {
     programs::ended_within(started.as_ref().ok()?, 30_000)
+}
+
+/// As many programs as the kernel allows, each with the biggest message
+/// waiting at a point nobody serves (D125). The kernel must refuse more
+/// for one of its own limits, not for want of heap, and its heap must
+/// keep a quarter free. Closing the point ends them all.
+fn full_house() -> bool {
+    let Some(point) = talk::new_point() else {
+        return false;
+    };
+    let talk = [Ticket::Talk { point, badge: 0 }];
+    let mut ids = Vec::new();
+    let refused = loop {
+        match programs::start("hoarder", LIMIT, &talk) {
+            Ok(s) => ids.push(s.id),
+            Err(why) => break why,
+        }
+    };
+    let begin = now_us();
+    while talk::queued(point) < ids.len() && now_us() - begin < 10_000_000 {
+        threads::sleep_ms(10);
+    }
+    let queued = talk::queued(point);
+    let peak = memory::heap_used_bytes();
+    println!(
+        "{} programs at once, {queued} messages waiting, then refused: {refused:?}; \
+         kernel heap {peak} bytes of {}",
+        ids.len(),
+        memory::HEAP_SIZE
+    );
+    talk::close(point);
+    wait_for(&ids);
+    let at_a_limit = matches!(
+        refused,
+        StartError::Memory(SpaceError::TooManyPrograms)
+            | StartError::Thread(ManagerError::Table(TableError::TooManyProcesses))
+    );
+    at_a_limit && queued == ids.len() && peak <= memory::HEAP_SIZE / 4 * 3
 }
 
 /// `patient` gives up on `late_server` after 200 ms (D106), then calls

@@ -74,6 +74,8 @@ static BUILT_IN: &[(&str, Kind)] = &[
     #[cfg(feature = "test-programs")]
     ("patient", elf!("patient")),
     #[cfg(feature = "test-programs")]
+    ("hoarder", elf!("hoarder")),
+    #[cfg(feature = "test-programs")]
     ("chatty", elf!("chatty")),
     #[cfg(feature = "test-programs")]
     ("secret", elf!("secret")),

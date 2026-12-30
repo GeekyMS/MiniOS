@@ -260,6 +260,7 @@ impl Drop for Qemu {
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
+        keep_if_failing(&self.serial);
         let _ = fs::remove_file(&self.socket);
     }
 }
@@ -270,6 +271,26 @@ fn sd_card(image: &Path) -> [String; 2] {
         "-drive".into(),
         format!("if=sd,format=raw,file={}", image.display()),
     ]
+}
+
+/// A failing test's whole serial output is kept, so that a failure seen
+/// once can still be explained (D125). The next run would overwrite it.
+fn keep_if_failing(serial: &Path) {
+    if !thread::panicking() {
+        return;
+    }
+    let test = thread::current()
+        .name()
+        .unwrap_or("test")
+        .replace("::", "-");
+    let when = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let dir = root().join("target/failed-boots");
+    let kept = dir.join(format!("{test}-{when}.log"));
+    if fs::create_dir_all(&dir).is_ok() && fs::copy(serial, &kept).is_ok() {
+        eprintln!("whole serial output kept in {}", kept.display());
+    }
 }
 
 /// Boots a kernel that misbehaves on purpose and returns its crash report.
@@ -650,7 +671,7 @@ fn hostile_programs_are_ended_and_the_kernel_carries_on() {
     let mut q = Qemu::boot_with("raspi3b", &k.image, &extra);
     assert_eq!(q.exit_code(), 0, "{}", q.output());
     let output = q.output();
-    assert_eq!(output.matches("ok  ").count(), 18, "{output}");
+    assert_eq!(output.matches("ok  ").count(), 19, "{output}");
     assert!(
         output
             .contains("ok   a program that keeps crashing is restarted 3 times, then given up on")
@@ -819,11 +840,22 @@ fn hostile_programs_are_ended_and_the_kernel_carries_on() {
         .iter()
         .filter(|e| *e == &("nap", "exited with code 0"));
     assert_eq!(naps.count(), 64);
-    // Two rounds; then the quiet ones, the naps, snoop, the files demo's two
-    // and the keeper's read_kernel.
+    // As many as the kernel allowed at once (D125), all ended cleanly.
+    let hoarders: Vec<_> = endings.iter().filter(|e| e.0 == "hoarder").collect();
+    assert!(hoarders.len() >= 200, "{}", hoarders.len());
+    assert!(hoarders.iter().all(|e| e.1 == "exited with code 0"));
+    // Two rounds; then the quiet ones, the naps, the hoarders, snoop, the
+    // files demo's two and the keeper's read_kernel.
     assert_eq!(
         endings.len(),
-        2 * (expected.len() + 1 + 2 + 2 + 1 + 8 + 20) + 8 + 64 + 1 + 2 + 6 + expected_b8.len(),
+        2 * (expected.len() + 1 + 2 + 2 + 1 + 8 + 20)
+            + 8
+            + 64
+            + hoarders.len()
+            + 1
+            + 2
+            + 6
+            + expected_b8.len(),
         "{output}"
     );
 

@@ -25,7 +25,7 @@ unsafe extern "C" {
     safe static __heap_end: u8;
 }
 
-const HEAP_SIZE: usize = 1 << 20;
+pub const HEAP_SIZE: usize = 1 << 20;
 /// The linker script guarantees the kernel image ends before this.
 const IMAGE_LIMIT: usize = board::IMAGE_LIMIT;
 /// Memory below this is the kernel's and always in its view. Memory above it

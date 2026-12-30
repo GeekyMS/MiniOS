@@ -207,7 +207,7 @@ fn physical(symbol: &'static u8) -> usize {
 /// The last entry of every program's top table: its only way into the
 /// kernel.
 pub fn door_entry() -> u64 {
-    crate::paging::kernel_half(DOOR.physical())
+    crate::paging::door_link(DOOR.physical())
 }
 
 /// An address in the door and one of the kernel's outside it, for the

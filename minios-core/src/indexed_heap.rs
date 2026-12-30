@@ -22,7 +22,10 @@ impl Entry {
 }
 
 /// A binary min-heap of `ProcId`s ordered by `(key, arrival order)`, with a
-/// position index so any id can be removed in O(log n).
+/// position index so any id can be removed without searching. Each of the
+/// O(log n) swaps also updates the index, itself O(log n), so a push or a
+/// removal costs O(log² n) (D125). With at most 256 processes that is a
+/// few dozen steps.
 ///
 /// WHY: a plain `BinaryHeap` can only remove the minimum. Suspending or
 /// exiting a queued process removes from the middle, so the heap tracks

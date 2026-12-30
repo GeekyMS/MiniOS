@@ -164,6 +164,16 @@ pub fn close(point: u8) {
     }
 }
 
+/// How many messages wait at a point, for the tests.
+#[cfg(feature = "test-programs")]
+pub fn queued(point: u8) -> usize {
+    TALK.with(|t| {
+        t.points
+            .get(usize::from(point))
+            .map_or(0, |p| p.queue.len())
+    })
+}
+
 /// A caller has ended: its message and its answer are dropped.
 pub fn forget(caller: usize) {
     TALK.with(|t| {

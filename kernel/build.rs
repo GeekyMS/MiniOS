@@ -31,6 +31,8 @@ const PROGRAMS: &[&str] = &[
     "deaf_server",
     "sleeper",
     "deserter",
+    // For the audit's fixes (D125).
+    "hoarder",
 ];
 
 fn main() {

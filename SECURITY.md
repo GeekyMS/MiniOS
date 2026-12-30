@@ -71,11 +71,11 @@ Status: Planned, Partial, Tested, or Gap (known, not defended).
 ### Attacks between programs
 | # | Attack | Planned defense | Where | Status | Tests |
 |---|---|---|---|---|---|
-| C1 | Reading or changing another program's memory | Separate page tables per process | B5, B8 | Tested: own page tables and address-space number per program, all its pages checked to be its own at start. A program aimed at another's secret, and at its stack, is ended and the secret stays unchanged. Not checked in QEMU: stale translations on real hardware (see B5a) | `hostile_programs_are_ended_and_the_kernel_carries_on` |
+| C1 | Reading or changing another program's memory | Separate page tables per process | B5, B8 | Tested: own page tables and address-space number per program, its tables audited when it starts and after every request for memory: every page must be the frame the kernel recorded for that address, with its part's rules, every table owned and linked once (D125). A program aimed at another's secret, and at its stack, is ended and the secret stays unchanged. Not checked in QEMU: stale translations on real hardware (see B5a) | `hostile_programs_are_ended_and_the_kernel_carries_on`, `the_program_audit_catches_every_broken_table_on_a_pi`, `the_program_audit_catches_every_broken_table_on_a_pc`, `the_program_audit_follows_only_what_it_can` |
 | C2 | Gaining privileges | Capabilities (D32): no access that was not handed over | B5 | Tested: printing and starting need tickets; forged, missing and wrong-kind tickets are refused | `hostile_programs_are_ended_and_the_kernel_carries_on`, `numbers_name_tickets_and_nothing_else` |
 | C3 | Confused deputy (tricking a privileged program into misusing its access) | Capabilities (D32): the request carries its own access | B5, B7 | Partial: every request names the ticket it uses, and the kernel stamps every message with the caller's ticket number, so the file system acts with the caller's access, never its own (tested). The shell holds both whole-disk tickets and acts for the person typing: it opens only what the line names and hands on only that (D95, tested) | `hostile_programs_are_ended_and_the_kernel_carries_on`, `a_command_gets_its_print_ticket_and_only_what_its_line_names`, `ctrl_c_stops_a_command_and_commands_cannot_reach_the_keyboard` |
 | C4 | Child processes inheriting too much | `spawn` lists exactly what the child gets (D34) | B5 | Tested: a started program gets only the tickets chosen and memory lent out of its starter's limit | `hostile_programs_are_ended_and_the_kernel_carries_on`, `only_held_tickets_are_passed_on_and_never_children` |
-| C5 | Using up CPU, memory or process slots | Preemption, plus per-process limits | B4, B5 | Partial: thread count and name length capped; no thread or program can keep the processor or run without being charged (tested). Memory limit per program, page tables included (tested). Programs started by programs share their first ancestor's limit (tested with a program that keeps starting copies of itself). Printing is paced per program (D107, tested). Waiting programs take no processor time (tested) | `hostile_programs_are_ended_and_the_kernel_carries_on`, `a_fork_bomb_stops_at_the_default_limit`, `a_flood_prints_at_the_steady_rate` |
+| C5 | Using up CPU, memory or process slots | Preemption, plus per-process limits | B4, B5 | Partial: thread count and name length capped; no thread or program can keep the processor or run without being charged (tested). Memory limit per program, page tables included (tested). Programs started by programs share their first ancestor's limit (tested with a program that keeps starting copies of itself). Printing is paced per program (D107, tested). Waiting programs take no processor time (tested). With every limit reached at once (254 programs, each with a message waiting) the kernel heap stays at about 55% (tested, D125) | `hostile_programs_are_ended_and_the_kernel_carries_on`, `a_fork_bomb_stops_at_the_default_limit`, `a_flood_prints_at_the_steady_rate`, `hostile_programs_are_ended_on_a_pc_and_the_kernel_carries_on` |
 
 ### Files, programs and supply chain
 | # | Attack | Planned defense | Where | Status | Tests |
@@ -199,14 +199,20 @@ Known gaps:
   translations before its address-space number is reused. QEMU does not
   keep stale translations the way real hardware can, so removing that step
   went unnoticed (see `EXPERIMENTS.md`). It needs real hardware to test.
+- **Not checked in QEMU:** that the processor sees a program's new page
+  table entries before it runs the program. A barrier now makes sure of it
+  (D125, found in the audit), but QEMU behaves the same without it.
 - A program can still time things by counting its own loop.
 - Debug builds show where a program failed, including its addresses. Release
   builds do not (D52).
 - If a request for memory fails halfway, the pages already added stay with
   the program and count against its limit.
 - The kernel memory a program costs outside its pages (about 500 bytes of
-  records, and a thread stack that stays with its slot) is not counted
-  against its limit.
+  records, 16 to 32 bytes of heap for each page it holds, and a thread
+  stack that stays with its slot) is not counted against its limit. The
+  heap is not budgeted either; instead a boot test fills every limit at
+  once and checks the heap stays under three quarters (D125). It peaks at
+  about 560 to 575 KB of 1 MB.
 - Programs cannot use floating point yet.
 - Spectre-type leaks (E1) are not addressed; programs run on the Pi 3 only,
   whose processor is reported not to be affected.
@@ -284,6 +290,11 @@ Known gaps:
   hostile.
 - The disk reader has not been run on a damaged disk inside QEMU; it is
   tested on the Mac, where the same code runs.
+- **Folder tickets assume a well-formed disk.** A folder ticket is checked
+  by the folder's first cluster. On a damaged or crafted disk, two folders
+  could share clusters, and a ticket for one would then reach the other.
+  The disk is not checked for this when it is mounted (found in the audit,
+  D125).
 - ~~**Kernel stack depth is not measured by any test.**~~ Measured in B8:
   every ended thread's deepest point is recorded, and the hostile test fails
   if any passes half of its 32 KB. It found that unoptimized test kernels
@@ -460,7 +471,7 @@ its behalf can reach it.
 
 | Attack | Defense | Status | Tests |
 |---|---|---|---|
-| A program reading, writing or running kernel memory | Not in its page tables at all: each program's tables hold only the door, kernel-only (D121). The kernel's pages are no longer kept across a switch of page tables (no global pages) | Tested: every page of a program's tables is checked to be either the program's own or the door, at every boot with programs; reads of the door and beyond it are stopped | `hostile_programs_are_ended_on_a_pc_and_the_kernel_carries_on`, `boot_leaves_the_pc_processor_in_the_promised_state`, `program_pages_on_a_pc_are_never_writable_and_runnable` |
+| A program reading, writing or running kernel memory | Not in its page tables at all: each program's tables hold only the door, kernel-only (D121). The kernel's pages are no longer kept across a switch of page tables (no global pages) | Tested: each program's tables are audited when it starts and after every request for memory: the top table holds only the program's own table and the door, and every page is the exact frame the kernel recorded for that address, with its part's rules (D125). The boot tests run programs, so the audit runs at every boot that starts one; reads of the door and beyond it are stopped | `hostile_programs_are_ended_on_a_pc_and_the_kernel_carries_on`, `boot_leaves_the_pc_processor_in_the_promised_state`, `program_pages_on_a_pc_are_never_writable_and_runnable`, `the_program_audit_catches_every_broken_table_on_a_pc` |
 | Reading kernel memory through the processor's guesses (Meltdown) | The same: what is not in the tables cannot be guessed at. Only the door is, and it holds no secrets | Partial: the tables are checked, the leak itself cannot be tried in QEMU, which does not guess ahead | `hostile_programs_are_ended_on_a_pc_and_the_kernel_carries_on` |
 | A program using instructions only the kernel may use | Ring 3: port I/O, control and model registers, the descriptor tables, interrupts off, halting, cache flushes, the cycle counter, vector registers all refused, and the program ended | Tested, one hostile program each (one exception below) | `hostile_programs_are_ended_on_a_pc_and_the_kernel_carries_on` |
 | A program entering the kernel anywhere but its one door | Only the request interrupt (`int 0x80`) may be raised by a program; every other entry, far jumps and calls into kernel code are refused | Tested | `hostile_programs_are_ended_on_a_pc_and_the_kernel_carries_on` |

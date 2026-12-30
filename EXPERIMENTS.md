@@ -884,3 +884,46 @@ Found along the way:
 
 Not tried: VMware or another VM (D117), a real PC, a USB keyboard, a
 flood of keys from the keyboard (the bound is there, not attacked).
+
+## Audit of B9b and its fixes (D125)
+
+An audit against `audit.md` found nine things (F1 to F9). Fixed here: the
+program page-table audit (F2), the Pi barrier (F3), the security notes
+(F1, F4, F5), a heap test (F5), the heap's comment (F6) and kept failure
+output (F8). Left for later by Raza: CI, a pinned toolchain, a license and
+an up-to-date `ARCHITECTURE.md` (F9).
+
+1. The new audit found a real bug at once. On a PC, every program's top
+   table holds the door. The processor marks that entry as used the first
+   time it walks through it, so after a program had run, its top table no
+   longer matched what the kernel had written, and the audit after a
+   request for memory stopped the kernel ("the door into the kernel is not
+   where it belongs"). The door's entry is now written already marked.
+   The old check only looked at last-level pages, so it never saw this.
+2. Mutation check: with the audit's frame comparison switched off, both
+   Mac tests (`the_program_audit_catches_every_broken_table_on_a_pi` and
+   `_on_a_pc`) fail with "not the program's own: not caught". Restored
+   and passing.
+3. Heap with every limit reached at once: 254 programs, each with one
+   message waiting on a server that never answers, then the next start
+   refused with `TooManyPrograms`. Peak kernel heap: 558,624 bytes on the
+   PC and 572,960 on the Pi, of 1,048,576. The test fails above three
+   quarters.
+4. Failing boot tests now keep their whole serial output in
+   `target/failed-boots/`. Checked by failing a test on purpose. It paid
+   off at once: after the heap test was added, both attack suites failed,
+   and the kept logs showed every check passing. The cause was in the
+   test itself: it counts every ended program, and the 254 new ones were
+   not counted.
+5. Not checked: the Pi barrier, since QEMU sees new table entries without
+   it. It needs real hardware.
+6. Under a full `cargo test --workspace` run, with Pi and PC QEMUs all
+   competing for the Mac, the PC attack suite failed once on the printing
+   check: the chatty program was paced as it should be (2066 ms), but the
+   short program took 1030 ms against a 500 ms limit. Usually it takes
+   32 to 40 ms. It passed in two full PC runs and three runs alone after
+   that. The check depends on timing and is left as it is; the kept log
+   is what showed the cause.
+7. The Rust toolchain on this Mac moved to 1.98, whose clippy now flags
+   older code (collapsible `if`s in the core, two test helpers). None of
+   it comes from these fixes. It goes with the pinned toolchain, later.

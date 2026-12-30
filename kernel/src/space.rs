@@ -15,7 +15,8 @@ use crate::elf::Image;
 use crate::frames::{FRAME_SIZE, Frame};
 use crate::layout::{Layout, MAX_EXTRA, program_range};
 use crate::paging::{
-    PAGE, ProgramAccess, check_program_page, index, link_target, program_link, program_page,
+    PAGE, ProgramAccess, ProgramTables, audit_program_tables, index, link_target, program_link,
+    program_page,
 };
 
 /// Each program's stack.
@@ -117,6 +118,13 @@ impl Region {
         let offset = address.checked_sub(self.start)?;
         let (frame, access) = self.frames.get_mut(offset / PAGE)?;
         Some((frame, *access))
+    }
+
+    /// Where the page at `address` is, and its rules, if this part has it.
+    fn look_up(&self, address: usize) -> Option<(usize, ProgramAccess)> {
+        let offset = address.checked_sub(self.start)?;
+        let (frame, access) = self.frames.get(offset / PAGE)?;
+        Some((frame.address(), *access))
     }
 }
 
@@ -234,10 +242,12 @@ impl Space {
         if pages > room {
             return Err(SpaceError::TooBig);
         }
-        for _ in 0..pages {
-            self.add_page(Part::Extra, None, |_| ())?;
+        let added = (0..pages).try_for_each(|_| self.add_page(Part::Extra, None, |_| ()));
+        // Checked whether or not it got all it asked for (D125).
+        if let Err(why) = self.audit() {
+            panic!("bad program page tables: {why}");
         }
-        Ok(start)
+        added.map(|()| start)
     }
 
     /// Adds one page at the end of a part, filled in by `fill`, with the
@@ -375,37 +385,59 @@ impl Space {
         Ok(())
     }
 
-    /// Checks every rule in the tables: only this program's own frames,
-    /// none of them kernel memory, none writable and runnable.
+    /// Checks every entry of its tables against the pages it holds (D125):
+    /// each page is exactly its own frame, at its own address, with its
+    /// part's rules, and nothing else is there but the PC's door.
     pub fn audit(&mut self) -> Result<(), &'static str> {
-        let owned: Vec<usize> = self.tables.iter().map(Frame::address).collect();
-        let mut pages = 0;
-        for which in 0..owned.len() {
-            let Some(table) = self.table(which) else {
-                continue;
-            };
-            for at in 0..FRAME_SIZE / 8 {
-                let entry = get(table, at);
-                if entry == 0 || is_door(which, at, entry) {
-                    continue;
-                }
-                if let Some(target) = link_target(entry) {
-                    if !owned.contains(&target) {
-                        return Err("a link to a table the program does not own");
-                    }
-                    continue;
-                }
-                if !is_program_memory(check_program_page(entry)?) {
-                    return Err("kernel memory in a program's tables");
-                }
-                pages += 1;
-            }
-        }
         let held = self.code.frames.len() + self.stack.frames.len() + self.extra.frames.len();
-        if pages != held || pages + owned.len() != self.used_pages {
+        if held + self.tables.len() != self.used_pages {
             return Err("the tables do not match the program's pages");
         }
-        Ok(())
+        let regions = [&self.code, &self.stack, &self.extra];
+        if regions
+            .iter()
+            .flat_map(|r| &r.frames)
+            .any(|(frame, _)| !is_program_memory(frame.address()))
+        {
+            return Err("kernel memory in a program's tables");
+        }
+        let mut view = View {
+            tables: &mut self.tables,
+            regions,
+            held,
+        };
+        audit_program_tables(&mut view, door())
+    }
+}
+
+/// What `audit_program_tables` sees of a program's memory.
+struct View<'a> {
+    tables: &'a mut Vec<Frame>,
+    regions: [&'a Region; 3],
+    held: usize,
+}
+
+impl ProgramTables for View<'_> {
+    fn count(&self) -> usize {
+        self.tables.len()
+    }
+
+    fn address(&self, table: usize) -> usize {
+        self.tables.get(table).map_or(0, Frame::address)
+    }
+
+    fn entry(&mut self, table: usize, at: usize) -> u64 {
+        self.tables
+            .get_mut(table)
+            .map_or(0, |t| get(contents(t), at))
+    }
+
+    fn expected(&self, address: usize) -> Option<(usize, ProgramAccess)> {
+        self.regions.iter().find_map(|r| r.look_up(address))
+    }
+
+    fn pages(&self) -> usize {
+        self.held
     }
 }
 
@@ -436,15 +468,16 @@ enum Part {
 #[derive(Debug)]
 pub struct BadAddress;
 
-/// Whether this entry is the door into the kernel, where it belongs.
+/// The PC's door into the kernel, which every program's top table holds
+/// (D121). The Pi has none.
 #[cfg(target_arch = "x86_64")]
-fn is_door(table: usize, at: usize, entry: u64) -> bool {
-    table == 0 && at == 511 && entry == arch::door_entry()
+fn door() -> Option<u64> {
+    Some(arch::door_entry())
 }
 
 #[cfg(not(target_arch = "x86_64"))]
-fn is_door(_: usize, _: usize, _: u64) -> bool {
-    false
+fn door() -> Option<u64> {
+    None
 }
 
 fn push(tables: &mut Vec<Frame>, frame: Frame) -> Result<(), SpaceError> {

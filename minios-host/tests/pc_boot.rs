@@ -322,9 +322,30 @@ impl Drop for Qemu {
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
+        keep_if_failing(&self.serial);
         let _ = fs::remove_file(&self.socket);
         let _ = fs::remove_file(&self.monitor);
         let _ = fs::remove_file(self.socket.with_extension("ppm"));
+    }
+}
+
+/// A failing test's whole serial output is kept, so that a failure seen
+/// once can still be explained (D125). The next run would overwrite it.
+fn keep_if_failing(serial: &Path) {
+    if !thread::panicking() {
+        return;
+    }
+    let test = thread::current()
+        .name()
+        .unwrap_or("test")
+        .replace("::", "-");
+    let when = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let dir = root().join("target/failed-boots");
+    let kept = dir.join(format!("{test}-{when}.log"));
+    if fs::create_dir_all(&dir).is_ok() && fs::copy(serial, &kept).is_ok() {
+        eprintln!("whole serial output kept in {}", kept.display());
     }
 }
 
@@ -694,7 +715,7 @@ fn hostile_programs_are_ended_on_a_pc_and_the_kernel_carries_on() {
     let mut q = Qemu::boot_with(&pc, "max", &["-device".into(), loader]);
     assert_eq!(q.exit_code(), 0, "{}", q.kernel_output());
     let output = q.kernel_output();
-    assert_eq!(output.matches("ok  ").count(), 20, "{output}");
+    assert_eq!(output.matches("ok  ").count(), 21, "{output}");
     assert!(
         output.contains("ok   nothing of a program is left on the door stack"),
         "{output}"
@@ -844,9 +865,20 @@ fn hostile_programs_are_ended_on_a_pc_and_the_kernel_carries_on() {
     );
     assert_eq!(of_all(&endings, "snoop"), ["exited with code 0"]);
     assert_eq!(of_all(&endings, "nap"), ["exited with code 0"; 64]);
+    // As many as the kernel allowed at once (D125), all ended cleanly.
+    let hoarders = of_all(&endings, "hoarder");
+    assert!(hoarders.len() >= 200, "{}", hoarders.len());
+    assert!(hoarders.iter().all(|e| *e == "exited with code 0"));
     assert_eq!(
         endings.len(),
-        2 * (expected.len() + 1 + 2 + 1 + 8 + 20) + 8 + 64 + 1 + 2 + 6 + expected_b8.len(),
+        2 * (expected.len() + 1 + 2 + 1 + 8 + 20)
+            + 8
+            + 64
+            + hoarders.len()
+            + 1
+            + 2
+            + 6
+            + expected_b8.len(),
         "{output}"
     );
 

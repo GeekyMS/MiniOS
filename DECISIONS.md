@@ -985,3 +985,24 @@ whoever reaches the cable or the VM's serial port).
   for as long as it is on screen).
 - **Cost:** scrolling reads screen memory, which is slow on real PCs.
   Not measured.
+
+## D125. Fixes from the audit of B9b (Raza)
+An audit of `338e456` (report kept out of git) found no way out for a
+program, but a page-table check weaker than its comment and a claim in
+`SECURITY.md` stronger than the code. Raza approved every fix except the
+delivery ones:
+- `SECURITY.md` says exactly what is checked, and notes that folder
+  tickets assume a well-formed disk and what kernel memory each program
+  costs.
+- The check of a program's page tables walks them level by level and
+  matches every page to the program's own record of it: the frame, the
+  address and the rules. Every table is reached once. It runs after a
+  program grows too, and is tested on the Mac with broken tables.
+- On the Pi, a barrier before a program runs, so the processor sees its
+  newest page-table entries.
+- A boot test fills every limit at once and checks the kernel's heap
+  holds.
+- Boot tests keep the whole output of a run that fails.
+- The indexed heap's comment gives its real cost.
+**Later (Raza):** CI, a pinned toolchain, a license, an up-to-date
+`ARCHITECTURE.md`.
