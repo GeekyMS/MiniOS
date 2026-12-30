@@ -23,8 +23,11 @@ child processes) is complete.
 signed programs, signed boot, encrypted storage, multicore, signals, pipes,
 blocking I/O, SD card writes, HDMI output.
 
-**To do later (Raza):** more fonts for the screen, besides MiniOS's own
-letters (D119).
+**To do later (Raza):**
+- More fonts for the screen, besides MiniOS's own letters (D119).
+- Close the DMA window before the kernel turns the IOMMU on, while the
+  firmware and loader run (D131).
+- AMD's IOMMU (D127).
 
 **Alongside:** kernel tests run headless in QEMU. Once the board is
 available, demos also run on the Pi.
@@ -76,6 +79,20 @@ keyboard with output on the screen (and over serial in test builds), the
 B8 attack suite gets the same results as on the Pi, a program's page
 tables are shown to hold nothing of the kernel beyond the door, and every
 Pi test keeps passing.
+
+## B9c decision brief (decided 2026-12-30: D126 to D131)
+
+Raza took the picks: one disk with a boot partition and a MiniOS partition
+(GPT); Intel's IOMMU first, AMD later; the disk polled and every device
+interrupt blocked; signing with the usual tools at build time and a test
+key per machine; programs stay built in and the disk is read-only. Against
+DMA: every device blocked but the disk, which reaches only a fixed mailbox
+whose contents are copied out before they are checked; bus mastering off
+for the rest; a device outside the IOMMU's watch keeps the disk off. Every
+feature is tested for correct behaviour and for wrong behaviour.
+
+**To do later:** close the DMA window before the kernel turns the IOMMU on
+(while the firmware and loader run). AMD's IOMMU.
 
 ## B9 decision brief (decided 2026-12-28: D110 to D117, details D118)
 

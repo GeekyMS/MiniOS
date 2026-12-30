@@ -1006,3 +1006,72 @@ delivery ones:
 - The indexed heap's comment gives its real cost.
 **Later (Raza):** CI, a pinned toolchain, a license, an up-to-date
 `ARCHITECTURE.md`.
+
+## D126. The PC disk holds a boot partition and a MiniOS partition (Raza)
+One disk, as on a real install: a GPT partition table, the firmware's boot
+partition with the signed loader, and a MiniOS partition with the files.
+The kernel's disk driver only ever reads blocks inside the MiniOS
+partition, so nothing in the system can reach the loader's blocks. The
+same image is what a VM or a real PC would boot. The GPT reader is
+untrusted-input code like the other parsers.
+**Rejected:** two disks, boot as before plus a second one shaped like the
+SD card (less code, but no real PC is laid out that way).
+
+## D127. Intel's IOMMU first; the disk is polled, device interrupts blocked (Raza)
+VT-d is supported first (Raza's machine is Intel); on any other PC the
+disk stays off and the kernel says why (D114). AMD's IOMMU comes later.
+The kernel polls the disk, as it does the SD card, and switches on the
+IOMMU's interrupt filter with no device allowed through, so no device can
+fake an interrupt by writing to the interrupt address.
+**Rejected:** both IOMMUs now (twice the work); letting the disk interrupt
+(faster, but the filter must then be set up per device).
+
+## D128. Secure Boot signing with the usual tools, a test key per machine (Raza)
+The loader (which carries the kernel and every program, D118) is signed
+with the standard open-source tools on the Mac (`sbsign` and a tool that
+puts our key into QEMU's firmware). They run only at build time; nothing
+of them ends up in MiniOS. Each machine makes its own test key on the
+first build; the secret key is never committed. Keys for real PCs are a
+later decision.
+**Rejected:** writing our own signer (RSA and certificate code, easy to get
+subtly wrong in a way that makes Secure Boot look like it works).
+
+## D129. Programs stay built in; the PC disk is read-only (Raza)
+Programs stay inside the kernel, so Secure Boot's signature covers them.
+Loading programs from the disk needs program signing and is its own
+milestone after B9. Like the SD card, the disk is only read.
+
+## D130. B9c details (agent's assumptions, confirmed by Raza)
+- The loader passes the kernel the address of the firmware's hardware
+  tables (ACPI), needed to find the IOMMU. The kernel checks those tables
+  like any untrusted input.
+- Devices are found through the classic I/O ports.
+- USB keyboards stay out (D112).
+- Every new parser gets Mac tests and an attack test. Every feature is
+  tested both for correct behaviour and for how it handles wrong
+  behaviour: bad input, a hostile device, missing hardware (Raza).
+
+## D131. How DMA is kept in check (Raza)
+- Every device starts blocked: only the disk controller gets an IOMMU
+  entry. The IOMMU's own tables are in memory no device is given.
+- The disk reaches only a fixed, small set of pages: its command
+  structures and a buffer. They only ever hold disk data. The kernel
+  copies data out before checking it, so a disk changing it afterwards
+  changes nothing.
+- The "may copy memory" switch (bus mastering) is turned off for every
+  device but the disk; a second, weaker layer, since a hostile device can
+  ignore it.
+- A device outside every IOMMU unit's watch has its switch turned off, the
+  disk is not turned on, and the kernel says which device and why.
+- Tests prove the wall both ways: the disk reads correctly through the
+  IOMMU; a DMA test device aimed at kernel memory is blocked, noticed, and
+  the memory is unchanged; a faked interrupt is blocked; the disk is
+  refused with no IOMMU and when it is outside the IOMMU's watch.
+**Rejected:** giving the disk its pages only during each transfer (taking
+access back correctly is a classic source of bugs, for little gain since
+the pages hold nothing secret); warning and carrying on for devices
+outside the IOMMU's watch.
+**Later (Raza, a to-do):** the window before the kernel switches the
+IOMMU on, while the firmware and loader run. For now the IOMMU is turned
+on as the kernel's first device step, and the kernel prints whether the
+firmware promised to keep its own DMA protection on during startup.
