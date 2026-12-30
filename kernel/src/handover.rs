@@ -1,9 +1,10 @@
-//! What the PC's loader hands the kernel (D111): where the free memory is.
-//! The loader includes this same file, so both sides agree on the layout.
-//! The kernel checks it anyway before using it.
+//! What the PC's loader hands the kernel (D111): where the free memory is,
+//! and the screen the firmware set up (D112). The loader includes this same
+//! file, so both sides agree on the layout. The kernel checks it anyway
+//! before using it.
 
-/// "MiniOS01": the layout below, version 1.
-pub const MAGIC: u64 = u64::from_le_bytes(*b"MiniOS01");
+/// "MiniOS02": the layout below, version 2.
+pub const MAGIC: u64 = u64::from_le_bytes(*b"MiniOS02");
 /// More free pieces than this are dropped: the PC still starts, with less
 /// memory.
 pub const MAX_RANGES: usize = 64;
@@ -18,6 +19,67 @@ pub struct Handover {
     /// Free memory, `[start, end)`: whole pages, in order, never touching
     /// or overlapping.
     pub ranges: [[u64; 2]; MAX_RANGES],
+    pub screen: Screen,
+}
+
+/// The screen as the firmware left it: memory where each pixel is 32 bits.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Screen {
+    /// Where its memory starts, or 0 if there is no screen.
+    pub base: u64,
+    /// How many bytes of memory it has.
+    pub size: u64,
+    pub width: u64,
+    pub height: u64,
+    /// Pixels from the start of one line to the start of the next.
+    pub stride: u64,
+    /// Where the colours are in a pixel: 0 red first, 1 blue first.
+    pub format: u64,
+}
+
+/// The largest screen side MiniOS accepts, in pixels.
+const MAX_SIDE: u64 = 8192;
+/// The end of what the kernel's half of the addresses can show.
+const ADDRESS_LIMIT: u64 = 1 << 39;
+
+impl Screen {
+    pub const NONE: Self = Self {
+        base: 0,
+        size: 0,
+        width: 0,
+        height: 0,
+        stride: 0,
+        format: 0,
+    };
+
+    /// The memory the screen needs, `[start, end)` in whole pages, if it
+    /// makes sense; `None` if there is no screen.
+    pub fn memory(&self) -> Result<Option<(u64, u64)>, &'static str> {
+        if self.base == 0 {
+            return Ok(None);
+        }
+        if self.format > 1 {
+            return Err("its pixels are not laid out in a way MiniOS knows");
+        }
+        if !(1..=MAX_SIDE).contains(&self.width)
+            || !(1..=MAX_SIDE).contains(&self.height)
+            || !(self.width..=2 * MAX_SIDE).contains(&self.stride)
+        {
+            return Err("its size makes no sense");
+        }
+        // Small numbers, checked above: none of this can overflow.
+        let bytes = self.stride * self.height * 4;
+        if bytes > self.size || !self.base.is_multiple_of(PAGE) {
+            return Err("its memory is not where its size says");
+        }
+        let end = self
+            .base
+            .checked_add(bytes.next_multiple_of(PAGE))
+            .filter(|&end| end <= ADDRESS_LIMIT)
+            .ok_or("its memory is out of reach")?;
+        Ok(Some((self.base, end)))
+    }
 }
 
 impl Handover {
@@ -26,11 +88,14 @@ impl Handover {
             magic: MAGIC,
             count: 0,
             ranges: [[0; 2]; MAX_RANGES],
+            screen: Screen::NONE,
         }
     }
 
     /// Adds free memory, trimmed to whole pages and merged with its
     /// neighbours. Returns false if it had to be dropped for lack of room.
+    // Only the loader adds; the kernel checks.
+    #[cfg_attr(target_os = "none", allow(dead_code))]
     pub fn add(&mut self, start: u64, end: u64) -> bool {
         let (Some(start), end) = (start.checked_next_multiple_of(PAGE), end / PAGE * PAGE) else {
             return true;
@@ -79,6 +144,13 @@ impl Handover {
                 return Err("the loader listed memory out of order");
             }
             previous_end = Some(end);
+        }
+        // WHY: the screen's memory is mapped for the kernel. If it covered
+        // free memory, programs' memory would come into the kernel's view.
+        if let Ok(Some((start, end))) = self.screen.memory()
+            && ranges.iter().any(|r| start < r[1] && r[0] < end)
+        {
+            return Err("the loader put the screen in free memory");
         }
         Ok(ranges)
     }
@@ -139,6 +211,19 @@ mod tests {
             (|h| h.ranges[0] = [0x1000, 0x1800], "whole pages"),
             (|h| h.ranges[0] = [0x3000, 0x3000], "whole pages"),
             (|h| h.ranges[1] = [0x2000, 0x4000], "out of order"),
+            (
+                |h| {
+                    h.screen = Screen {
+                        base: 0x5000,
+                        size: 0x1000,
+                        width: 32,
+                        height: 32,
+                        stride: 32,
+                        format: 0,
+                    }
+                },
+                "screen in free memory",
+            ),
             (|h| h.ranges[1] = [0x3000, 0x4000], "out of order"),
         ] {
             let mut h = good;
@@ -148,5 +233,37 @@ mod tests {
         let mut h = good;
         h.count = 0;
         assert_eq!(h.check().unwrap(), &[] as &[[u64; 2]]);
+    }
+
+    #[test]
+    fn a_screen_is_checked_before_use() {
+        let good = Screen {
+            base: 0x8000_0000,
+            size: 0x40_0000,
+            width: 1280,
+            height: 800,
+            stride: 1280,
+            format: 1,
+        };
+        assert_eq!(good.memory(), Ok(Some((0x8000_0000, 0x803e_8000))));
+        assert_eq!(Screen::NONE.memory(), Ok(None));
+        for (change, why) in [
+            (
+                (|s: &mut Screen| s.format = 2) as fn(&mut Screen),
+                "laid out",
+            ),
+            (|s| s.width = 0, "size"),
+            (|s| s.height = MAX_SIDE + 1, "size"),
+            (|s| s.stride = 1279, "size"),
+            (|s| s.size = 0x1000, "not where"),
+            (|s| s.base = 0x8000_0004, "not where"),
+            (|s| s.base = ADDRESS_LIMIT - 0x1000, "out of reach"),
+            (|s| s.base = !0xfff, "out of reach"),
+        ] {
+            let mut screen = good;
+            change(&mut screen);
+            let found = screen.memory().unwrap_err();
+            assert!(found.contains(why), "{why}: {found}");
+        }
     }
 }

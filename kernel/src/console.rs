@@ -1,4 +1,5 @@
-//! `println!` for the kernel, over the serial port.
+//! `println!` for the kernel, over the serial port, and on a PC also on
+//! the screen (D112).
 use core::fmt::{self, Write};
 use core::sync::atomic::{AtomicBool, Ordering};
 
@@ -16,6 +17,8 @@ impl Write for Serial {
                 uart::send(b'\r');
             }
             uart::send(byte);
+            #[cfg(target_arch = "x86_64")]
+            crate::board::screen::show(byte);
         }
         Ok(())
     }

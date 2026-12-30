@@ -802,3 +802,85 @@ Found along the way:
    reported the loader's tests as missing. It now does.
 
 Not tried: VMware or another VM (D117), a real PC, other processor cores.
+
+## B9b — programs, screen and keyboard on the PC
+
+**Tests: 291 passing** (86 core, 86 kernel logic on the Mac, 6 loader
+logic on the Mac, 28 that boot the Pi kernel, 23 that boot the PC kernel,
+11 shell line editing, 11 disk reader, 14 host, 12 simulator-driven, 12
+real processes, 2 that check `SECURITY.md`).
+
+The release build in QEMU's PC, typed on from its PS/2 keyboard only (the
+serial line is ignored in release builds, D122), read back from the
+screen by the test, letter by letter, against MiniOS's own font:
+
+```
+hello from MiniOS
+board: PC, privilege level: ring 0
+screen: 160 by 50 letters
+memory: 23 MB for the kernel, 480 MB for programs, kernel heap 8000 bytes used
+[hello] hello from a program
+[hello] it got 8 KB more memory and used it
+program hello ended: exited with code 0
+program intruder ended: touched kernel memory
+[launcher] the intruder I started was stopped, as it should be
+program launcher ended: exited with code 0
+SD card: not used: this machine has no card reader
+MiniOS shell. Type help to see the commands.
+minios> echo HiTHERE !!
+[echo] HiTHERE !!
+program echo ended: exited with code 0
+minios> ls mem^C
+minios> _
+```
+
+The whole B8 attack suite runs on the PC too, with 21 attacks of the
+PC's own (ports, control and model registers, descriptor tables, `swapgs`,
+the AC and trap flags, far jumps into the kernel, and so on). A program
+reading the door is told "touched the door into the kernel", one reading
+past it "touched kernel memory". Deepest kernel stack 7832 bytes of
+32768; longest wait for the processor 80 ms (59 ms with the screen off).
+
+Broken on purpose, each in its own copy:
+
+| Defense removed | Caught by |
+|---|---|
+| AC not cleared on the way into the kernel (SMAP switched off by a program) | Attack suite: the kernel stops |
+| The trap flag let through on the way back to a program | **Not caught**: the processor clears it on every entry anyway, so the mask is a second guard |
+| The door stack not wiped after a program | **Not caught at first.** Added a check that the stack is clean after every attack; now `FAIL nothing of a program is left on the door stack` |
+| One page more than the door in programs' tables | The audit at boot: the kernel stops |
+| Serial typing taken in a release build | The release screen test |
+
+Found along the way:
+1. **The screen kept a copy of every typed line.** Its first version kept
+   a grid of letters to scroll and redraw; the shell shows what is typed,
+   so the dropped-line scan found the line in the kernel's heap (with the
+   screen off it passed). Raza decided the screen keeps no copy (D124):
+   it now scrolls by moving its own pixels and draws the cursor by
+   turning pixels around.
+2. **Scrolling by moving pixels was slow at first.** With every pixel
+   checked on its own, a short program next to one printing 16 KB took
+   220 ms (39 ms with the screen off), enough to fail the printing check
+   when many QEMUs ran at once. Clearing alone cost most of it. Checking
+   each run of pixels once instead brought it to 31 ms.
+3. **QEMU lets a program flush the caches** (`wbinvd`, and `invd`) at
+   ring 3, which real processors refuse. The hostile program that tries
+   is expected to end normally in QEMU; recorded in `SECURITY.md` as
+   untested.
+4. A program's first instruction on a PC need not be 4-aligned; the
+   program loader expected it to be (the Pi's rule) and refused the file
+   system's program. The rule is now per processor.
+5. In the assembler's Intel syntax, `(end - start)` reads as a memory
+   address, not a number; text lengths are now worked out when the
+   program runs.
+6. The test harness: QEMU's control socket takes one connection at a
+   time, cuts a file name at its first blank (the project's folder has
+   one), and the serial log keeps backspaces as typed, so the test applies
+   them before comparing with the screen.
+7. Timing under load: once each, the PC threads test (17 QEMUs at once,
+   "longest wait 132 ms") and the Pi SD card test (in a full Pi run)
+   failed, and passed on every run since. The SD card failure's
+   output was not kept, so its cause is not known.
+
+Not tried: VMware or another VM (D117), a real PC, a USB keyboard, a
+flood of keys from the keyboard (the bound is there, not attacked).

@@ -47,6 +47,16 @@ pub trait Format {
     fn is_valid(entry: u64) -> bool;
     fn writable_and_runnable(entry: u64) -> bool;
     fn open_to_programs(entry: u64) -> bool;
+
+    /// A program table entry mapping one page.
+    fn program_page(physical: u64, access: ProgramAccess) -> u64;
+    /// A program table entry linking to the next table down.
+    fn program_link(physical: u64) -> u64;
+    /// The exact rules of a program page with this access, address aside.
+    fn program_rules(access: ProgramAccess) -> u64;
+    /// What is wrong with a program page entry that has none of those
+    /// exact rules.
+    fn program_page_fault(entry: u64) -> &'static str;
 }
 
 #[cfg(any(test, target_arch = "aarch64"))]
@@ -68,7 +78,6 @@ const SHARED: u64 = 0b11 << 8;
 const ACCESSED: u64 = 1 << 10;
 #[cfg(any(test, target_arch = "aarch64"))]
 /// Belongs to one program's address-space number, not to everyone.
-#[cfg(any(test, programs))]
 const NOT_GLOBAL: u64 = 1 << 11;
 #[cfg(any(test, target_arch = "aarch64"))]
 const NO_KERNEL_RUN: u64 = 1 << 53;
@@ -76,7 +85,6 @@ const NO_KERNEL_RUN: u64 = 1 << 53;
 const NO_PROGRAM_RUN: u64 = 1 << 54;
 #[cfg(any(test, target_arch = "aarch64"))]
 /// On a link: nothing below it may run as kernel code.
-#[cfg(any(test, programs))]
 const NO_KERNEL_RUN_BELOW: u64 = 1 << 59;
 #[cfg(any(test, target_arch = "aarch64"))]
 const ADDRESS: u64 = 0x0000_ffff_ffff_f000;
@@ -112,6 +120,38 @@ impl Format for Arm {
     fn open_to_programs(entry: u64) -> bool {
         entry & FOR_PROGRAMS != 0 || entry & NO_PROGRAM_RUN == 0
     }
+
+    fn program_page(physical: u64, access: ProgramAccess) -> u64 {
+        (physical & ADDRESS) | Self::program_rules(access)
+    }
+
+    fn program_link(physical: u64) -> u64 {
+        (physical & ADDRESS) | TABLE_OR_PAGE | NO_KERNEL_RUN_BELOW
+    }
+
+    fn program_rules(access: ProgramAccess) -> u64 {
+        let common =
+            VALID | TABLE_OR_PAGE | ACCESSED | SHARED | NOT_GLOBAL | FOR_PROGRAMS | NO_KERNEL_RUN;
+        common
+            | match access {
+                ProgramAccess::Code => READ_ONLY,
+                ProgramAccess::Data => NO_PROGRAM_RUN,
+                ProgramAccess::ReadOnly => READ_ONLY | NO_PROGRAM_RUN,
+            }
+    }
+
+    fn program_page_fault(entry: u64) -> &'static str {
+        if entry & READ_ONLY == 0 && entry & NO_PROGRAM_RUN == 0 {
+            return "program memory that is both writable and runnable";
+        }
+        if entry & NO_KERNEL_RUN == 0 {
+            return "program memory the kernel could run";
+        }
+        if entry & NOT_GLOBAL == 0 {
+            return "program memory visible in every address space";
+        }
+        "program memory with unexpected rules"
+    }
 }
 
 #[cfg(any(test, target_arch = "aarch64"))]
@@ -140,9 +180,12 @@ mod x86 {
     pub const NO_CACHE: u64 = 1 << 4;
     /// Set by the processor when it uses an entry.
     pub const ACCESSED: u64 = 1 << 5;
+    /// Set by the processor when it writes to a page.
+    pub const DIRTY: u64 = 1 << 6;
     /// Above the last level: 2 MB of memory instead of a link.
     pub const BIG: u64 = 1 << 7;
-    /// Kept when the processor switches to a program's tables.
+    /// Kept when the processor switches to a program's tables. Never used
+    /// (D121): the kernel must vanish when a program runs.
     pub const GLOBAL: u64 = 1 << 8;
     pub const NO_RUN: u64 = 1 << 63;
     pub const ADDRESS: u64 = 0x000f_ffff_ffff_f000;
@@ -165,7 +208,6 @@ impl Format for X86 {
         let size = if block { BIG } else { 0 };
         (physical & ADDRESS)
             | PRESENT
-            | GLOBAL
             | size
             | match access {
                 Access::Code => 0,
@@ -185,6 +227,40 @@ impl Format for X86 {
 
     fn open_to_programs(entry: u64) -> bool {
         entry & x86::FOR_PROGRAMS != 0
+    }
+
+    fn program_page(physical: u64, access: ProgramAccess) -> u64 {
+        (physical & x86::ADDRESS) | Self::program_rules(access)
+    }
+
+    // WHY: the bits the processor would set as it walks (used, written) are
+    // set from the start, so the tables never change under the audit.
+    fn program_link(physical: u64) -> u64 {
+        use x86::*;
+        (physical & ADDRESS) | PRESENT | WRITABLE | FOR_PROGRAMS | ACCESSED
+    }
+
+    fn program_rules(access: ProgramAccess) -> u64 {
+        use x86::*;
+        // The kernel can never run any of it: SMEP (D115).
+        let common = PRESENT | FOR_PROGRAMS | ACCESSED;
+        common
+            | match access {
+                ProgramAccess::Code => 0,
+                ProgramAccess::Data => WRITABLE | DIRTY | NO_RUN,
+                ProgramAccess::ReadOnly => NO_RUN,
+            }
+    }
+
+    fn program_page_fault(entry: u64) -> &'static str {
+        use x86::*;
+        if entry & WRITABLE != 0 && entry & NO_RUN == 0 {
+            return "program memory that is both writable and runnable";
+        }
+        if entry & GLOBAL != 0 {
+            return "program memory visible in every address space";
+        }
+        "program memory with unexpected rules"
     }
 }
 
@@ -329,6 +405,40 @@ impl<F: Format, const N: usize> Tables<F, N> {
         Ok(())
     }
 
+    /// Shows `each` every piece of memory mapped: where it appears (from
+    /// `KERNEL_BASE`), how long it is, and where it is in physical memory.
+    #[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
+    pub fn each_mapping(&self, each: &mut dyn FnMut(usize, usize, usize)) {
+        self.each_mapping_in(0, 1, 0, each);
+    }
+
+    fn each_mapping_in(
+        &self,
+        table: usize,
+        level: u32,
+        base: usize,
+        each: &mut dyn FnMut(usize, usize, usize),
+    ) {
+        let Some(entries) = self.tables.get(table) else {
+            return;
+        };
+        let step = 1 << (12 + 9 * (3 - level));
+        for (i, entry) in entries.0.iter().enumerate() {
+            let entry = entry.load(Ordering::Relaxed);
+            if !F::is_valid(entry) {
+                continue;
+            }
+            let place = base + i * step;
+            if level < 3 && F::is_link(entry) {
+                if let Some(below) = self.follow(entry) {
+                    self.each_mapping_in(below, level + 1, place, each);
+                }
+                continue;
+            }
+            each(place, step, (entry & F::ADDRESS) as usize);
+        }
+    }
+
     /// Goes through the finished tables the way the processor would and
     /// checks that no memory is both writable and runnable, and that
     /// programs can reach none of it.
@@ -363,7 +473,6 @@ impl<F: Format, const N: usize> Tables<F, N> {
     }
 }
 
-#[cfg(any(test, programs))]
 /// What a program may do with one of its pages. Nothing is both writable
 /// and runnable, and the kernel may never run any of it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -374,19 +483,12 @@ pub enum ProgramAccess {
     ReadOnly,
 }
 
-#[cfg(any(test, programs))]
-impl ProgramAccess {
-    fn bits(self) -> u64 {
-        let common =
-            VALID | TABLE_OR_PAGE | ACCESSED | SHARED | NOT_GLOBAL | FOR_PROGRAMS | NO_KERNEL_RUN;
-        common
-            | match self {
-                ProgramAccess::Code => READ_ONLY,
-                ProgramAccess::Data => NO_PROGRAM_RUN,
-                ProgramAccess::ReadOnly => READ_ONLY | NO_PROGRAM_RUN,
-            }
-    }
-}
+/// The format of the processor the kernel is built for: the Pi's on the
+/// Mac, where the tests run.
+#[cfg(target_arch = "x86_64")]
+type Kernel = X86;
+#[cfg(not(target_arch = "x86_64"))]
+type Kernel = Arm;
 
 #[cfg(any(test, programs))]
 /// Which entry of a program table at `level` (1 to 3) covers an address.
@@ -397,47 +499,46 @@ pub fn index(address: usize, level: u32) -> usize {
 #[cfg(any(test, programs))]
 /// A program table entry mapping one page.
 pub fn program_page(physical: usize, access: ProgramAccess) -> u64 {
-    (physical as u64 & ADDRESS) | access.bits()
+    Kernel::program_page(physical as u64, access)
 }
 
 #[cfg(any(test, programs))]
 /// A program table entry linking to the next table down.
 pub fn program_link(physical: usize) -> u64 {
-    (physical as u64 & ADDRESS) | TABLE_OR_PAGE | NO_KERNEL_RUN_BELOW
+    Kernel::program_link(physical as u64)
 }
 
 #[cfg(any(test, programs))]
 /// Where a program table entry links to, if it is a link.
 pub fn link_target(entry: u64) -> Option<usize> {
-    (entry & !ADDRESS == (TABLE_OR_PAGE | NO_KERNEL_RUN_BELOW))
-        .then_some((entry & ADDRESS) as usize)
+    link_target_in::<Kernel>(entry)
+}
+
+#[cfg(any(test, programs))]
+fn link_target_in<F: Format>(entry: u64) -> Option<usize> {
+    let physical = entry & F::ADDRESS;
+    (entry == F::program_link(physical)).then_some(physical as usize)
 }
 
 #[cfg(any(test, programs))]
 /// Checks one page entry of a program's tables, and returns where it points.
 pub fn check_program_page(entry: u64) -> Result<usize, &'static str> {
-    let physical = (entry & ADDRESS) as usize;
-    let rules = entry & !ADDRESS;
-    if [
+    check_program_page_in::<Kernel>(entry)
+}
+
+#[cfg(any(test, programs))]
+fn check_program_page_in<F: Format>(entry: u64) -> Result<usize, &'static str> {
+    let physical = entry & F::ADDRESS;
+    let rules = entry & !F::ADDRESS;
+    let all = [
         ProgramAccess::Code,
         ProgramAccess::Data,
         ProgramAccess::ReadOnly,
-    ]
-    .iter()
-    .any(|a| a.bits() == rules)
-    {
-        return Ok(physical);
+    ];
+    if all.iter().any(|&a| F::program_rules(a) == rules) {
+        return Ok(physical as usize);
     }
-    if entry & READ_ONLY == 0 && entry & NO_PROGRAM_RUN == 0 {
-        return Err("program memory that is both writable and runnable");
-    }
-    if entry & NO_KERNEL_RUN == 0 {
-        return Err("program memory the kernel could run");
-    }
-    if entry & NOT_GLOBAL == 0 {
-        return Err("program memory visible in every address space");
-    }
-    Err("program memory with unexpected rules")
+    Err(F::program_page_fault(entry))
 }
 
 #[cfg(test)]
@@ -465,6 +566,28 @@ mod tests {
             }
             None
         }
+    }
+
+    #[test]
+    fn every_mapping_is_shown() {
+        every_mapping_is_shown_in::<Arm>();
+        every_mapping_is_shown_in::<X86>();
+    }
+
+    fn every_mapping_is_shown_in<F: Format>() {
+        let t = Box::new(Tables::<F, 6>::new());
+        t.map(BLOCK, 2 * BLOCK, Access::Data).unwrap();
+        t.map_at(GB, 3 * PAGE, 5 * PAGE, Access::Code).unwrap();
+        let mut seen = Vec::new();
+        t.each_mapping(&mut |place, length, start| seen.push((place, length, start)));
+        assert_eq!(
+            seen,
+            [
+                (BLOCK, BLOCK, BLOCK),
+                (GB, PAGE, 3 * PAGE),
+                (GB + PAGE, PAGE, 4 * PAGE)
+            ]
+        );
     }
 
     #[test]
@@ -641,6 +764,45 @@ mod tests {
     }
 
     #[test]
+    fn program_pages_on_a_pc_are_never_writable_and_runnable() {
+        use x86::*;
+        let page = |at: usize, access| X86::program_page(at as u64, access);
+        let code = page(3 * PAGE, ProgramAccess::Code);
+        let data = page(4 * PAGE, ProgramAccess::Data);
+        let constant = page(5 * PAGE, ProgramAccess::ReadOnly);
+        for (entry, at) in [(code, 3), (data, 4), (constant, 5)] {
+            assert_eq!(check_program_page_in::<X86>(entry), Ok(at * PAGE));
+            assert_ne!(entry & FOR_PROGRAMS, 0);
+            assert_eq!(entry & GLOBAL, 0);
+            // Set already, so the processor never changes the entry.
+            assert_ne!(entry & ACCESSED, 0);
+        }
+        assert_eq!(code & (WRITABLE | NO_RUN), 0);
+        assert_eq!(
+            data & (WRITABLE | NO_RUN | DIRTY),
+            WRITABLE | NO_RUN | DIRTY
+        );
+        assert_eq!(constant & (WRITABLE | NO_RUN), NO_RUN);
+        for (bad, why) in [
+            (code | WRITABLE, "both writable"),
+            (data & !NO_RUN, "both writable"),
+            (data | GLOBAL, "every address space"),
+            (data & !FOR_PROGRAMS, "unexpected"),
+            (data | NO_CACHE, "unexpected"),
+            (data & !DIRTY, "unexpected"),
+        ] {
+            let found = check_program_page_in::<X86>(bad).unwrap_err();
+            assert!(found.contains(why), "{why}: {found}");
+        }
+        let link = X86::program_link(9 * PAGE as u64);
+        assert_eq!(link_target_in::<X86>(link), Some(9 * PAGE));
+        assert_eq!(link_target_in::<X86>(code), None);
+        assert_eq!(link_target_in::<X86>(0), None);
+        // A kernel link, as the door's, is not a program's.
+        assert_eq!(link_target_in::<X86>(X86::link(9 * PAGE as u64)), None);
+    }
+
+    #[test]
     fn program_table_indexes() {
         let at = (5 << 30) | (7 << 21) | (9 << 12) | 0x123;
         assert_eq!([index(at, 1), index(at, 2), index(at, 3)], [5, 7, 9]);
@@ -685,7 +847,8 @@ mod tests {
             assert_eq!(e & NO_RUN == 0, runnable, "{access:?}");
             assert_eq!(e & (NO_CACHE | WRITE_THROUGH) != 0, device, "{access:?}");
             assert_eq!(e & FOR_PROGRAMS, 0, "open to programs: {access:?}");
-            assert_ne!(e & GLOBAL, 0, "not kept across switches: {access:?}");
+            // Forgotten whenever a program's tables are switched in (D121).
+            assert_eq!(e & GLOBAL, 0, "kept across switches: {access:?}");
             // A last-level page never has the size bit, which means
             // something else there.
             assert_eq!(e & BIG, 0, "{access:?}");

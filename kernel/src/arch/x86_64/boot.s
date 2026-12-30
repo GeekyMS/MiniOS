@@ -46,23 +46,3 @@ __park:
     cli
 2:  hlt
     jmp     2b
-
-// The segments. Only the kernel's and the programs' kinds matter in 64-bit
-// mode; the order is the one `syscall` expects (B9b). The task state is
-// filled in by `descriptors.rs`. Writable: the processor marks entries.
-.section .data
-.balign 16
-.global __gdt
-__gdt:
-    .quad   0
-    .quad   0x00209b0000000000          // 0x08 kernel code
-    .quad   0x0000930000000000          // 0x10 kernel data
-    .quad   0x0000f30000000000          // 0x18 program data
-    .quad   0x0020fb0000000000          // 0x20 program code
-    .quad   0, 0                        // 0x28 task state
-__gdt_end:
-.balign 8
-    .word   0, 0, 0
-__gdt_pointer:
-    .word   __gdt_end - __gdt - 1
-    .quad   __gdt

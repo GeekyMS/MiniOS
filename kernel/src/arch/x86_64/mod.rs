@@ -4,10 +4,11 @@ use core::sync::atomic::{AtomicU64, Ordering};
 
 use super::memory;
 use crate::handover::Handover;
-use crate::paging::KERNEL_BASE;
+use crate::paging::{Access, KERNEL_BASE, KernelTables, PROGRAM_END};
 
 mod cpu;
 mod descriptors;
+pub mod programs;
 #[cfg(feature = "qemu-test")]
 pub mod qemu;
 #[cfg(feature = "qemu-test")]
@@ -19,11 +20,236 @@ pub use cpu::{protect, random};
 global_asm!(include_str!("boot.s"));
 global_asm!(include_str!("vectors.s"));
 global_asm!(include_str!("context.s"));
+global_asm!(include_str!("user.s"));
 
 unsafe extern "C" {
     fn __park() -> !;
     fn switch_stacks(save: *mut usize, load: usize);
     fn begin_thread();
+    fn enter_program(context: *mut Context);
+    /// Where `vectors.s` finds the kernel's tables on the way back.
+    safe static __kernel_tables: AtomicU64;
+    safe static __door_code_start: u8;
+    safe static __door_code_end: u8;
+    safe static __door_data_start: u8;
+    safe static __door_data_end: u8;
+    /// The top of the door stack, where a program's registers land.
+    #[cfg(feature = "test-programs")]
+    safe static __door_frame: [AtomicU64; 22];
+}
+
+/// A program's registers while it is not running. The first 22 words are
+/// what `vectors.s` saves on the door stack, in that order; `user.s`
+/// depends on the whole layout.
+#[repr(C)]
+pub struct Context {
+    /// r15, r14, ..., r8, rbp, rdi, rsi, rdx, rcx, rbx, rax.
+    registers: [u64; 15],
+    /// Why it stopped: the exception or interrupt number, and more about
+    /// it as the processor encodes it.
+    vector: u64,
+    error: u64,
+    pub pc: u64,
+    /// Always the programs' own: `user.s` sets it on the way in.
+    code_segment: u64,
+    /// Only its arithmetic flags ever reach the processor.
+    flags: u64,
+    sp: u64,
+    stack_segment: u64,
+    /// Its page tables.
+    memory: u64,
+    /// The memory address involved, if any.
+    pub address: u64,
+}
+
+const RAX: usize = 14;
+const RDX: usize = 11;
+/// Where a request's five arguments are: rdi, rsi, rdx, rcx, r8.
+const ARGUMENTS: [usize; 5] = [9, 10, 11, 12, 7];
+
+pub enum Stopped {
+    /// It made a request.
+    Request,
+    /// It did something it may not do. Says what.
+    Fault(&'static str),
+    /// An interrupt, which has been handled. It can simply continue.
+    Interrupted,
+}
+
+impl Context {
+    /// A program about to start: every register zero, so nothing from the
+    /// kernel or an earlier program is left in them.
+    pub fn new(pc: usize, sp: usize, memory: u64) -> Self {
+        Self {
+            registers: [0; 15],
+            vector: 0,
+            error: 0,
+            pc: pc as u64,
+            code_segment: 0,
+            flags: 0,
+            sp: sp as u64,
+            stack_segment: 0,
+            memory,
+            address: 0,
+        }
+    }
+
+    /// The request it made: its number (rax) and arguments.
+    pub fn request(&self) -> (u64, [u64; 5]) {
+        let r = &self.registers;
+        (r[RAX], ARGUMENTS.map(|i| r[i]))
+    }
+
+    /// Puts the answer in rax, and the second part, if any, in rdx.
+    pub fn answer(&mut self, first: u64, second: Option<u64>) {
+        self.registers[RAX] = first;
+        if let Some(second) = second {
+            self.registers[RDX] = second;
+        }
+    }
+
+    /// Why it stopped, given whether an address is just below its stack.
+    fn stopped(&mut self, stack_guard: impl Fn(u64) -> bool) -> Stopped {
+        // The processor only sets the address for memory faults. Otherwise
+        // it is left over from someone else's.
+        if self.vector != PAGE_FAULT {
+            self.address = 0;
+        }
+        let kernel = self.address >= KERNEL_BASE as u64;
+        let present = self.error & 1 != 0;
+        let writing = self.error & (1 << 1) != 0;
+        let running = self.error & (1 << 4) != 0;
+        Stopped::Fault(match self.vector {
+            descriptors::REQUEST => return Stopped::Request,
+            32.. => return Stopped::Interrupted,
+            PAGE_FAULT if kernel && running => "tried to run kernel code",
+            // Present: the door, which its tables hold for the kernel only.
+            // Anything else of the kernel is not there at all (D121).
+            PAGE_FAULT if kernel && present => "touched the door into the kernel",
+            PAGE_FAULT if kernel => "touched kernel memory",
+            PAGE_FAULT if stack_guard(self.address) => "ran off its stack",
+            PAGE_FAULT if running && present => "tried to run something that is not code",
+            PAGE_FAULT if running => "ran code at an address that is not there",
+            PAGE_FAULT if present && writing => "wrote to read-only memory",
+            PAGE_FAULT => "touched memory that is not its own",
+            0 => "divided by zero",
+            1 | 3 => "breakpoint",
+            6 => "used a forbidden instruction",
+            // Privileged instructions, ports, calling a kernel entry, and
+            // addresses outside both halves all look alike here.
+            13 => "used a forbidden instruction or address",
+            7 | 16 | 19 => "used floating point",
+            12 => "used a stack address outside both halves",
+            17 => "misaligned access",
+            _ => "unexpected exception",
+        })
+    }
+}
+
+const PAGE_FAULT: u64 = 14;
+const INTERRUPTS_ON: u64 = 1 << 9;
+/// The flag that, in the kernel, would switch SMAP off.
+const SMAP_OFF: u64 = 1 << 18;
+
+/// Runs a program until it makes a request, fails or is interrupted.
+/// Must be called with interrupts on.
+pub fn run_program(context: &mut Context, stack_guard: impl Fn(u64) -> bool) -> Stopped {
+    if flags() & INTERRUPTS_ON == 0 {
+        panic!("a program would run with interrupts off");
+    }
+    // WHY: going back to an address outside the program's half would fault
+    // inside the kernel, on the last instruction before the program.
+    if context.pc >= PROGRAM_END as u64 {
+        return Stopped::Fault("jumped outside its memory");
+    }
+    super::lock::without_interrupts(|| {
+        // SAFETY: `context` is borrowed for the whole call and laid out as
+        // `user.s` expects. The program runs in ring 3 under its own page
+        // tables, which `space` built and audited: its own memory and the
+        // door, which only the kernel may use.
+        // Necessary: changing privilege level is not possible in Rust.
+        unsafe { enter_program(context) };
+        // Handled here, as it would have been in the kernel.
+        if context.vector >= 32 && context.vector != descriptors::REQUEST {
+            rust_irq(context.vector);
+        }
+    });
+    if flags() & SMAP_OFF != 0 {
+        panic!("a program switched SMAP off in the kernel");
+    }
+    context.stopped(stack_guard)
+}
+
+fn flags() -> u64 {
+    let flags: u64;
+    // SAFETY: only reads the flags.
+    unsafe { asm!("pushfq", "pop {}", out(reg) flags, options(nomem, preserves_flags)) };
+    flags
+}
+
+/// What the processor needs to switch to a program's tables. Address-space
+/// numbers are not used on a PC: every switch forgets everything (D121).
+pub fn program_tables(_number: u8, top: usize) -> u64 {
+    top as u64
+}
+
+/// Nothing to forget: no page is kept across a switch of tables (D121).
+pub fn forget_address_space(_number: u8) {}
+
+/// The door's tables (D121): the kernel's half as a program sees it. Only
+/// the door's code and data, for the kernel only.
+static DOOR: KernelTables<4> = KernelTables::new();
+
+fn physical(symbol: &'static u8) -> usize {
+    (&raw const *symbol).addr() - KERNEL_BASE
+}
+
+/// The last entry of every program's top table: its only way into the
+/// kernel.
+pub fn door_entry() -> u64 {
+    crate::paging::kernel_half(DOOR.physical())
+}
+
+/// An address in the door and one of the kernel's outside it, for the
+/// checks: a program reading either must be ended.
+#[cfg(feature = "test-programs")]
+pub fn door_and_beyond() -> [usize; 2] {
+    [
+        (&raw const __door_data_start).addr(),
+        (&raw const __kernel_tables).addr() - 4096 * 4,
+    ]
+}
+
+/// Whether nothing of the last program is left on the door stack: it is in
+/// every program's tables, so the next one's guesses could reach it.
+#[cfg(feature = "test-programs")]
+pub fn door_stack_is_clean() -> bool {
+    __door_frame.iter().all(|w| w.load(Ordering::Relaxed) == 0)
+}
+
+/// Checks the door's tables, and that they show nothing but the door.
+pub fn audit_door() -> Result<(), &'static str> {
+    DOOR.audit()?;
+    let door = [
+        physical(&__door_code_start)..physical(&__door_code_end),
+        physical(&__door_data_start)..physical(&__door_data_end),
+    ];
+    let mut size = 0;
+    let mut outside = false;
+    DOOR.each_mapping(&mut |place, length, start| {
+        size += length;
+        outside |= place != start
+            || !door
+                .iter()
+                .any(|d| d.contains(&start) && start + length <= d.end);
+    });
+    if outside {
+        return Err("kernel memory beyond the door in programs' tables");
+    }
+    if size != door.iter().map(|d| d.len()).sum::<usize>() {
+        return Err("the door is not all there");
+    }
+    Ok(())
 }
 
 /// The processor's state when something went wrong. Filled in by
@@ -131,7 +357,8 @@ extern "C" fn rust_fault(fault: &Fault) -> ! {
     crate::crash::on_fault(fault)
 }
 
-/// Called by `vectors.s` for every interrupt, with interrupts off.
+/// Called by `vectors.s` for every interrupt in the kernel, with interrupts
+/// off, and by `run_program` for those that stopped a program.
 #[unsafe(no_mangle)]
 extern "C" fn rust_irq(vector: u64) {
     crate::board::interrupts::arrived(vector);
@@ -149,8 +376,6 @@ pub fn privilege_level() -> (&'static str, u64) {
     unsafe { asm!("mov {:r}, cs", out(reg) segment, options(nomem, nostack, preserves_flags)) };
     ("ring ", segment & 3)
 }
-
-const INTERRUPTS_ON: u64 = 1 << 9;
 
 /// Turns interrupts off and returns the flags from before.
 pub fn interrupts_off() -> u64 {
@@ -228,7 +453,24 @@ fn top_physical() -> usize {
 /// Switches the kernel to its real page tables. `physical` is the table for
 /// the kernel's half.
 pub fn use_kernel_tables(physical: usize) {
+    let door = DOOR
+        .map(
+            self::physical(&__door_code_start),
+            self::physical(&__door_code_end),
+            Access::Code,
+        )
+        .and_then(|()| {
+            DOOR.map(
+                self::physical(&__door_data_start),
+                self::physical(&__door_data_end),
+                Access::Data,
+            )
+        });
+    if door.is_err() {
+        panic!("cannot map the door");
+    }
     TOP.0[511].store(crate::paging::kernel_half(physical), Ordering::Relaxed);
+    __kernel_tables.store(top_physical() as u64, Ordering::Relaxed);
     // SAFETY: the new tables map everything the kernel uses at the address
     // it already has, with the access it needs (`memory::init`). Global
     // pages from the loader's tables are not used: none are global.

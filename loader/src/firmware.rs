@@ -4,7 +4,7 @@
 use core::arch::asm;
 use core::ffi::c_void;
 
-use crate::handover::Handover;
+use crate::handover::{Handover, Screen};
 use crate::plan::{PAGE, Plan};
 
 type Status = usize;
@@ -55,6 +55,48 @@ struct BootServices {
     /// From creating events to unloading images, none used here.
     unused: [usize; 19],
     exit_boot_services: extern "efiapi" fn(Handle, usize) -> Status,
+    /// From counters to finding handles, none used here.
+    unused_too: [usize; 10],
+    locate_protocol: extern "efiapi" fn(*const Guid, *mut c_void, *mut *mut c_void) -> Status,
+}
+
+#[repr(C)]
+struct Guid(u32, u16, u16, [u8; 8]);
+
+/// The firmware's screen ("graphics output protocol").
+const GRAPHICS: Guid = Guid(
+    0x9042_a9de,
+    0x23dc,
+    0x4a38,
+    [0x96, 0xfb, 0x7a, 0xde, 0xd0, 0x80, 0x51, 0x6a],
+);
+
+#[repr(C)]
+struct Graphics {
+    query_mode: usize,
+    set_mode: usize,
+    blt: usize,
+    mode: *const GraphicsMode,
+}
+
+#[repr(C)]
+struct GraphicsMode {
+    max_mode: u32,
+    mode: u32,
+    info: *const ModeInfo,
+    info_size: usize,
+    base: u64,
+    size: usize,
+}
+
+#[repr(C)]
+struct ModeInfo {
+    version: u32,
+    width: u32,
+    height: u32,
+    format: u32,
+    masks: [u32; 4],
+    stride: u32,
 }
 
 const AT_ADDRESS: u32 = 2;
@@ -180,6 +222,38 @@ impl Firmware {
         Some(base)
     }
 
+    /// The screen as the firmware set it up, if it has one MiniOS can draw
+    /// on: 32-bit pixels in memory (D112). The kernel checks it again.
+    fn screen(&self) -> Screen {
+        let mut found: *mut c_void = core::ptr::null_mut();
+        let status = (self.boot().locate_protocol)(&GRAPHICS, core::ptr::null_mut(), &mut found);
+        if status != SUCCESS || found.is_null() {
+            return Screen::NONE;
+        }
+        // SAFETY: the firmware's own description of its screen, valid while
+        // boot services are; each pointer checked before it is followed.
+        unsafe {
+            let mode = (*found.cast::<Graphics>()).mode;
+            if mode.is_null() || (*mode).info.is_null() {
+                return Screen::NONE;
+            }
+            let info = &*(*mode).info;
+            // 0 and 1: red or blue first, 8 bits each. Others are not memory
+            // MiniOS can draw on.
+            if info.format > 1 {
+                return Screen::NONE;
+            }
+            Screen {
+                base: (*mode).base,
+                size: (*mode).size as u64,
+                width: u64::from(info.width),
+                height: u64::from(info.height),
+                stride: u64::from(info.stride),
+                format: u64::from(info.format),
+            }
+        }
+    }
+
     /// Ends the firmware's boot services, tells the kernel which memory is
     /// free, and starts it. Only returns if the firmware refuses to step
     /// back.
@@ -191,6 +265,7 @@ impl Firmware {
         let Some(map) = self.take_zeroed(16) else {
             return "no memory for the memory map";
         };
+        let screen = self.screen();
         let (mut size, mut key, mut entry_size, mut version) = (0, 0, 0, 0);
         let map_bytes = map.as_mut_ptr().cast::<u8>();
         // The map changes whenever the firmware does anything, and ending
@@ -218,6 +293,7 @@ impl Firmware {
         }
         // From here on, no firmware services: nothing to say anything with.
         let mut list = Handover::new();
+        list.screen = screen;
         for at in (0..size).step_by(entry_size) {
             // SAFETY: the firmware filled `size` bytes of the map with
             // entries of `entry_size` bytes, at least 40 each.

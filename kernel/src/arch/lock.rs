@@ -36,15 +36,24 @@ impl<T> Lock<T> {
     }
 
     pub fn with<R>(&self, work: impl FnOnce(&mut T) -> R) -> R {
+        match self.try_with(work) {
+            Some(result) => result,
+            None => panic!("a lock was taken twice"),
+        }
+    }
+
+    /// Like `with`, but if the lock is already taken (by the code a crash
+    /// interrupted), does nothing and returns `None`.
+    pub fn try_with<R>(&self, work: impl FnOnce(&mut T) -> R) -> Option<R> {
         without_interrupts(|| {
             if self.busy.swap(true, Ordering::Acquire) {
-                panic!("a lock was taken twice");
+                return None;
             }
             // SAFETY: `busy` was clear and is now set, so this is the only
             // reference until it is cleared below.
             let result = work(unsafe { &mut *self.value.get() });
             self.busy.store(false, Ordering::Release);
-            result
+            Some(result)
         })
     }
 }

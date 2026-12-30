@@ -9,20 +9,16 @@ compile_error!("test features must not be used in a release build (D49)");
     feature = "test-hvc",
     feature = "test-smc",
     feature = "test-dma",
-    feature = "test-programs",
-    feature = "test-shell",
-    feature = "test-shell-restart",
-    feature = "test-peek-program",
-    feature = "test-peek-pool"
 ))]
-compile_error!("this test is for the Pi only, for now");
+compile_error!("this test is for the Pi only");
 
 #[cfg_attr(
     not(any(
         feature = "test-selfcheck",
         feature = "test-registers",
         feature = "test-memory",
-        feature = "test-threads"
+        feature = "test-threads",
+        feature = "test-programs"
     )),
     allow(dead_code)
 )]

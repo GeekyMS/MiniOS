@@ -4,8 +4,8 @@ MiniOS is a small operating system written in Rust, built from scratch with
 security as its core purpose: every part is designed with the attacks in
 [SECURITY.md](SECURITY.md) in mind, and no defense counts until a test has
 attacked it. It boots on a Raspberry Pi 3 and on an x86-64 PC, the final
-target, both in QEMU for now. The PC version starts but runs no programs
-yet.
+target, both in QEMU for now. On the PC it draws on the screen in its own
+letters and is typed on from the keyboard.
 
 It grew out of an H230 project in two parts:
 
@@ -24,7 +24,10 @@ It grew out of an H230 project in two parts:
   end cannot stall the rest, and every defense in SECURITY.md names the
   test that attacks it. The same kernel now starts on an x86-64 PC
   through its own UEFI loader, and refuses a processor without the
-  protections it relies on (B9a). Next: programs on the PC (B9b). See
+  protections it relies on (B9a). Programs run on the PC too, behind a
+"door": while one runs, nothing of the kernel is in its page tables but
+the way back in; the PC has its own screen and keyboard (B9b). Next: the
+PC's disk, the IOMMU and Secure Boot (B9c). See
   [PLAN.md](PLAN.md) for the milestones and their status.
 
 ## Layout
@@ -116,19 +119,14 @@ rustup target add x86_64-unknown-none x86_64-unknown-uefi
 
 ```bash
 cargo pc                       # QEMU's PC, through the UEFI loader
+MINIOS_SCREEN=1 cargo pc       # with QEMU's window: the screen and keyboard
 MINIOS_CPU=qemu64 cargo pc     # an older processor: MiniOS refuses it
+cargo pc --release             # types only from the keyboard (D122)
 ```
 
-Until programs run on the PC (B9b), typed keys come back:
-
-```
-MiniOS loader
-hello from MiniOS
-board: PC, privilege level: ring 0
-memory: 23 MB for the kernel, 480 MB for programs, kernel heap 0 bytes used
-no programs on this machine yet (B9b); typed keys come back
-hello from the keyboard
-```
+It starts into the same shell as the Pi. Output goes to both the screen
+and the terminal. Debug builds also take typing from the terminal; release
+builds take it only from the PC's keyboard (click into QEMU's window).
 
 Ctrl-A then X leaves QEMU. The file to put on another machine is
 `target/pc-loader/x86_64-unknown-uefi/debug/loader.efi`, as

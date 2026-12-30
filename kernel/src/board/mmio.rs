@@ -11,7 +11,8 @@ use crate::paging::KERNEL_BASE;
 pub(super) struct Register(usize);
 
 impl Register {
-    /// `physical` must be a register in one of `board::DEVICE_PAGES`.
+    /// `physical` must be a register in one of `board::DEVICE_PAGES`, or a
+    /// pixel of a PC's screen.
     pub(super) const fn at(physical: usize) -> Self {
         assert!(physical.is_multiple_of(4));
         Self(KERNEL_BASE + physical)

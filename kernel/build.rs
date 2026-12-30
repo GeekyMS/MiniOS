@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::{env, fs};
 
-/// The programs in `user/`, built for the Pi.
+/// The programs in `user/`, built for the machine the kernel is for.
 const PROGRAMS: &[&str] = &[
     "fs",
     "librarian",
@@ -44,14 +44,14 @@ fn main() {
         panic!("the pi4 feature is for the Pi, not for a PC");
     }
     // Which parts this machine has (D110). `threads`: interrupts, threads
-    // and typed input (the Pi 3 and the PC). `programs`: programs, the
-    // shell and disks (the Pi 3 only, until B9b).
+    // and typed input. `programs`: programs, the shell and disks. Both on
+    // the Pi 3 and the PC, neither on the Pi 4 (D54).
     println!("cargo::rustc-check-cfg=cfg(threads)");
     println!("cargo::rustc-check-cfg=cfg(programs)");
     if bare && (pc || !pi4) {
         println!("cargo::rustc-cfg=threads");
     }
-    let programs = bare && !pc && !pi4;
+    let programs = bare && !pi4;
     if programs {
         println!("cargo::rustc-cfg=programs");
     }
@@ -66,15 +66,17 @@ fn main() {
             println!("cargo:rustc-link-arg-bins=--no-pie");
         }
     }
-    // Programs are built for the Pi only so far; the Mac's tests need
-    // them too (`elf`, `space`).
-    if !pc {
-        build_programs(&here.join("../user"), &out);
-        build_disk(&out);
-    }
+    // The Mac's tests need the Pi's programs too (`elf`, `space`).
+    let target = if pc {
+        "x86_64-unknown-none"
+    } else {
+        "aarch64-unknown-none-softfloat"
+    };
+    build_programs(&here.join("../user"), &out, target);
+    build_disk(&out);
 }
 
-fn build_programs(user: &Path, out: &Path) {
+fn build_programs(user: &Path, out: &Path, target: &str) {
     for watched in [
         "Cargo.toml",
         "Cargo.lock",
@@ -93,14 +95,21 @@ fn build_programs(user: &Path, out: &Path) {
         "cargo:rerun-if-changed={}",
         user.join("../minios-fat/src").display()
     );
-    let target = out.join("user");
+    let built_in = out.join("user");
     let cargo = env::var("CARGO").unwrap_or_else(|_| "cargo".into());
     // A separate build with its own settings: none of the kernel's own may
     // leak in.
     let status = Command::new(cargo)
-        .args(["build", "--release", "--locked", "--offline"])
+        .args([
+            "build",
+            "--release",
+            "--locked",
+            "--offline",
+            "--target",
+            target,
+        ])
         .current_dir(user)
-        .env("CARGO_TARGET_DIR", &target)
+        .env("CARGO_TARGET_DIR", &built_in)
         .env_remove("RUSTFLAGS")
         .env_remove("CARGO_ENCODED_RUSTFLAGS")
         .env_remove("CARGO_BUILD_RUSTFLAGS")
@@ -109,7 +118,7 @@ fn build_programs(user: &Path, out: &Path) {
         .status()
         .expect("cannot run cargo for the programs");
     assert!(status.success(), "the programs in user/ did not build");
-    let built = target.join("aarch64-unknown-none-softfloat/release");
+    let built = built_in.join(format!("{target}/release"));
     for name in PROGRAMS {
         fs::copy(built.join(name), out.join(name)).expect("program missing");
     }

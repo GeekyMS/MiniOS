@@ -33,9 +33,17 @@ pub fn kernel_main() -> ! {
     board::uart::init();
     arch::enable_fault_reports();
 
+    // The screen first, so that it shows everything from the start.
+    #[cfg(target_arch = "x86_64")]
+    let screen = board::start_screen();
     println!("hello from MiniOS");
     let (level, number) = arch::privilege_level();
     println!("board: {}, privilege level: {level}{number}", board::NAME);
+    #[cfg(target_arch = "x86_64")]
+    match screen {
+        Ok((columns, rows)) => println!("screen: {columns} by {rows} letters"),
+        Err(why) => println!("screen: not used: {why}"),
+    }
 
     if let Err(why) = arch::memory::audit() {
         panic!("memory rules: {why}");
@@ -88,49 +96,7 @@ fn run() -> ! {
     if let Err(why) = crate::threads::spawn("demo", 0, |_| crate::demo::start(), 0) {
         panic!("cannot start the demo: {why:?}");
     }
-    #[cfg(all(
-        not(programs),
-        not(any(feature = "test-threads", feature = "test-registers"))
-    ))]
-    if let Err(why) = crate::threads::spawn("echo", 0, |_| echo(), 0) {
-        panic!("cannot start the echo: {why:?}");
-    }
     crate::threads::idle()
-}
-
-/// Until programs run on the PC (B9b): shows that time, threads and typed
-/// input work by sending typed keys back.
-#[cfg(all(
-    threads,
-    not(programs),
-    not(any(feature = "test-threads", feature = "test-registers"))
-))]
-fn echo() {
-    use crate::{keyboard, threads};
-    #[cfg(any(feature = "test-thread-panic", feature = "test-thread-overflow"))]
-    crate::sabotage::broken();
-    let Some(me) = threads::current() else {
-        return;
-    };
-    println!("no programs on this machine yet (B9b); typed keys come back");
-    let mut keys = [0u8; 32];
-    loop {
-        keyboard::wait_for_keys(me);
-        let n = keyboard::take(&mut keys);
-        if n == 0 {
-            threads::pause(threads::FOREVER);
-            continue;
-        }
-        keyboard::stop_waiting(me);
-        for &key in keys.iter().take(n) {
-            match key {
-                b'\r' | b'\n' => println!(),
-                b' '..=b'~' => crate::console::print(format_args!("{}", key as char)),
-                _ => {}
-            }
-        }
-        keys.fill(0);
-    }
 }
 
 #[cfg(feature = "pi4")]

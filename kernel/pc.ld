@@ -8,7 +8,13 @@ SECTIONS
     . = KERNEL_BASE + 0x100000;
     __text_start = .;
     .text : AT(ADDR(.text) - KERNEL_BASE) { KEEP(*(.text.boot)) *(.text .text.*) }
+    /* The door (D121): the only kernel pages in a program's tables, so
+       each part has pages of its own. */
     . = ALIGN(4096);
+    __door_code_start = .;
+    .door.text : AT(ADDR(.door.text) - KERNEL_BASE) { KEEP(*(.door.text)) }
+    . = ALIGN(4096);
+    __door_code_end = .;
     __text_end = .;
 
     .rodata : AT(ADDR(.rodata) - KERNEL_BASE) {
@@ -19,6 +25,10 @@ SECTIONS
 
     .data : AT(ADDR(.data) - KERNEL_BASE) { *(.data .data.*) }
     . = ALIGN(4096);
+    __door_data_start = .;
+    .door.data : AT(ADDR(.door.data) - KERNEL_BASE) { KEEP(*(.door.data)) }
+    . = ALIGN(4096);
+    __door_data_end = .;
     .bss (NOLOAD) : AT(ADDR(.bss) - KERNEL_BASE) {
         __bss_start = .;
         *(.bss .bss.* COMMON)

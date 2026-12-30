@@ -65,12 +65,16 @@ fn run(_: usize) {
         }
         Err(why) => println!("cannot start librarian: {why:?}"),
     }
-    // The test boots with the demo card (D90).
+    // The test boots the Pi with the demo card (D90). A PC has no card
+    // reader we drive.
     let card = disk::start_card();
+    #[cfg(target_arch = "aarch64")]
     check(
         "the SD card's data section is found",
         matches!(card, Ok(s) if s.first == 4096 && s.count == 2048),
     );
+    #[cfg(target_arch = "x86_64")]
+    check("a PC has no card to read", card.is_err());
     check(
         "the card is looked for only once",
         disk::start_card().is_err(),
@@ -122,6 +126,18 @@ fn run(_: usize) {
     check(
         "random chains of requests are answered as the rules say",
         chains(disk),
+    );
+    #[cfg(target_arch = "x86_64")]
+    check(
+        "a program's tables hold nothing of the kernel but the door",
+        door(),
+    );
+    // WHY: last, after every program above has entered the kernel many
+    // times, in every way.
+    #[cfg(target_arch = "x86_64")]
+    check(
+        "nothing of a program is left on the door stack",
+        crate::arch::door_stack_is_clean(),
     );
     let deepest = threads::deepest_stack();
     println!("deepest kernel stack: {deepest} bytes of 32768");
@@ -232,6 +248,22 @@ fn other_programs_memory() -> bool {
     ended && secret == Some(0)
 }
 
+/// The door (D121): its tables are as they should be, and `peek`, aimed at
+/// the door and at kernel memory beyond it, is ended for both. Each ending
+/// says which it found: present for the kernel only, or not there.
+#[cfg(target_arch = "x86_64")]
+fn door() -> bool {
+    if let Err(why) = crate::arch::audit_door() {
+        println!("door: {why}");
+        return false;
+    }
+    crate::arch::door_and_beyond().iter().all(|address| {
+        let text = alloc::format!("r {address:x}");
+        let peek = programs::start_watched("peek", LIMIT, &[], text.as_bytes());
+        ended(&peek) == Some(Outcome::Failed)
+    })
+}
+
 /// `chains` (D102), with a random seed, printed so that a failing run can
 /// be repeated.
 fn chains(disk: Ticket) -> bool {
@@ -263,26 +295,18 @@ fn attack(disk: Ticket) -> (u64, bool) {
         "run_data",
         "run_stack",
         "overflow_stack",
-        "mask_interrupts",
-        "read_system_register",
-        "change_page_tables",
-        "call_el2",
-        "call_el3",
-        "return_to_kernel",
-        "wait_for_interrupt",
-        "flush_caches",
-        "zero_cache_line",
-        "read_clock",
-        "read_cycle_counter",
         "use_floating_point",
         "breakpoint",
-        "misaligned_jump",
         "registers",
         "registers",
         "greedy",
         "fuzz",
         "no_tickets",
     ] {
+        list.push((name, LIMIT, Vec::new()));
+    }
+    // Those only this processor has.
+    for &(name, _) in crate::arch::programs::HOSTILE {
         list.push((name, LIMIT, Vec::new()));
     }
     list.push(("bad_requests", LIMIT, [Ticket::Print].to_vec()));
@@ -297,6 +321,7 @@ fn attack(disk: Ticket) -> (u64, bool) {
     list.push(("recycler", LIMIT, [start("quiet")].to_vec()));
     list.push(("fs_attacks", LIMIT, [disk].to_vec()));
     // Two at once, so they share the card.
+    #[cfg(target_arch = "aarch64")]
     for _ in 0..2 {
         let tickets = [Ticket::Disk(disk::CARD), Ticket::Disk(disk::MEMORY)];
         list.push(("block_attacks", LIMIT, tickets.to_vec()));

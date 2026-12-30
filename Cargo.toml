@@ -4,7 +4,7 @@ members = ["minios-core", "minios-host", "minios-fat", "kernel", "loader"]
 # The kernel and the PC's loader are left out so plain `cargo run` / `cargo
 # test` work on the Mac.
 default-members = ["minios-core", "minios-host", "minios-fat"]
-# Programs for MiniOS have their own workspace, built for the Pi only.
+# Programs for MiniOS have their own workspace, built for the Pi and the PC.
 exclude = ["user"]
 
 [workspace.package]

@@ -37,6 +37,11 @@ pub fn init() {
     port::write(MODEM, 0x0b);
 }
 
+/// Whether typing on the serial line reaches MiniOS (D122): in debug
+/// builds, which the tests use, but not in release builds, where only the
+/// keyboard does. Output always goes out.
+const TAKES_INPUT: bool = cfg!(debug_assertions);
+
 /// Starts listening. Each arrival raises an interrupt.
 pub fn enable_input() {
     resume_input();
@@ -52,7 +57,9 @@ pub fn resume_input() {
     // WHY: off, then on. Its interrupt is an edge, so if input is already
     // waiting this makes a new one.
     port::write(ENABLE, 0);
-    port::write(ENABLE, INPUT_INTERRUPT);
+    if TAKES_INPUT {
+        port::write(ENABLE, INPUT_INTERRUPT);
+    }
 }
 
 /// What one interrupt's worth of input contained.

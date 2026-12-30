@@ -1,14 +1,22 @@
 //! The disks programs can read, a block at a time, through a disk ticket
 //! (D84, D89): the memory disk built into the kernel, and the data section
 //! of the SD card (D90). Block numbers on the card count from the start of
-//! that section, so nothing else on the card can be named.
+//! that section, so nothing else on the card can be named. A PC has no card
+//! reader we drive; its own disk comes in B9c (D113).
 use core::fmt;
 
 use crate::arch::lock::Lock;
+#[cfg(target_arch = "aarch64")]
 use crate::arch::timer::now_us;
-use crate::partition::{self, Section, TableError};
-use crate::sd::{self, Card, Host, Reg, SdError};
-use crate::{board, threads};
+#[cfg(target_arch = "aarch64")]
+use crate::board;
+#[cfg(target_arch = "aarch64")]
+use crate::partition;
+use crate::partition::{Section, TableError};
+#[cfg(target_arch = "aarch64")]
+use crate::sd::{self, Host, Reg};
+use crate::sd::{Card, SdError};
+use crate::threads;
 
 pub const BLOCK: usize = 512;
 /// Which disk a disk ticket reads.
@@ -33,6 +41,9 @@ pub enum CardError {
     Sd(SdError),
     Table(TableError),
     AlreadyStarted,
+    /// This machine has no SD card reader the kernel drives.
+    #[cfg_attr(target_arch = "aarch64", allow(dead_code))]
+    NoReader,
 }
 
 impl fmt::Display for CardError {
@@ -51,6 +62,7 @@ impl fmt::Display for CardError {
             CardError::Table(TableError::OutsideCard) => "the data section is outside the card",
             CardError::Table(TableError::Overlaps) => "the data section overlaps another",
             CardError::AlreadyStarted => "already started",
+            CardError::NoReader => "this machine has no card reader",
         };
         f.write_str(why)
     }
@@ -67,8 +79,10 @@ pub enum DiskError {
 }
 
 /// The machine, as the SD driver needs it.
+#[cfg(target_arch = "aarch64")]
 struct Pi;
 
+#[cfg(target_arch = "aarch64")]
 impl Host for Pi {
     fn read(&mut self, register: Reg) -> u32 {
         board::emmc::read(register)
@@ -107,6 +121,22 @@ pub fn start_card() -> Result<Section, CardError> {
     found.map(|(section, _)| section)
 }
 
+#[cfg(target_arch = "x86_64")]
+fn find_card() -> Result<(Section, Card), CardError> {
+    Err(CardError::NoReader)
+}
+
+#[cfg(target_arch = "x86_64")]
+fn read_card(_: &Card, _: u64, _: &mut [u8; BLOCK]) -> Result<(), SdError> {
+    Err(SdError::NoCard)
+}
+
+#[cfg(target_arch = "aarch64")]
+fn read_card(card: &Card, block: u64, out: &mut [u8; BLOCK]) -> Result<(), SdError> {
+    sd::read_block(&mut Pi, card, block, out)
+}
+
+#[cfg(target_arch = "aarch64")]
 fn find_card() -> Result<(Section, Card), CardError> {
     board::emmc::route_pins();
     let card = sd::init(&mut Pi).map_err(CardError::Sd)?;
@@ -136,8 +166,7 @@ pub fn read(which: u8, block: u64, out: &mut [u8; BLOCK]) -> Result<u64, DiskErr
         CARD => {
             let (section, card) = take_card()?;
             let result = if block < section.count {
-                sd::read_block(&mut Pi, &card, section.first + block, out)
-                    .map_err(|_| DiskError::Failed)
+                read_card(&card, section.first + block, out).map_err(|_| DiskError::Failed)
             } else {
                 Err(DiskError::OutOfRange)
             };

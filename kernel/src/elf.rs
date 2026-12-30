@@ -2,7 +2,8 @@
 //! checks: the bytes come in, a description of the pages goes out. Anything
 //! it does not expect is refused, so that a hostile file can only fail.
 //!
-//! Accepted: a 64-bit little-endian AArch64 file that can run at any address
+//! Accepted: a 64-bit little-endian file for this processor (AArch64 on the
+//! Pi, x86-64 on a PC) that can run at any address
 //! (position-independent), made of parts that start on page boundaries and
 //! follow each other with no gaps, none both writable and runnable, needing
 //! no libraries, with only the simplest kind of address fix-up.
@@ -36,8 +37,23 @@ const DT_TEXTREL: u64 = 22;
 const DT_JMPREL: u64 = 23;
 const DT_FLAGS: u64 = 30;
 const DF_TEXTREL: u64 = 4;
-/// The fix-up "put the program's start address plus this number here".
-const R_AARCH64_RELATIVE: u64 = 1027;
+/// The processor, and the fix-up "put the program's start address plus
+/// this number here", for the machine the kernel is built for. The Mac's
+/// tests use the Pi's.
+#[cfg(not(target_arch = "x86_64"))]
+const MACHINE: u16 = 183;
+#[cfg(not(target_arch = "x86_64"))]
+const RELATIVE: u64 = 1027;
+#[cfg(target_arch = "x86_64")]
+const MACHINE: u16 = 62;
+#[cfg(target_arch = "x86_64")]
+const RELATIVE: u64 = 8;
+/// Where instructions may start: on the Pi every 4 bytes, on a PC
+/// anywhere.
+#[cfg(not(target_arch = "x86_64"))]
+const INSTRUCTION: usize = 4;
+#[cfg(target_arch = "x86_64")]
+const INSTRUCTION: usize = 1;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ElfError {
@@ -117,7 +133,7 @@ impl<'a> Image<'a> {
         if read::<4>(bytes, 0)? != *b"\x7fELF"
             || read::<4>(bytes, 4)? != [2, 1, 1, 0]
             || u16_at(bytes, 16)? != 3
-            || u16_at(bytes, 18)? != 183
+            || u16_at(bytes, 18)? != MACHINE
             || u32_at(bytes, 20)? != 1
         {
             return Err(ElfError::Kind);
@@ -197,7 +213,8 @@ impl<'a> Image<'a> {
         if image.pages == 0 {
             return Err(ElfError::Shape);
         }
-        if image.access_at(entry) != Some(ProgramAccess::Code) || entry % 4 != 0 {
+        if image.access_at(entry) != Some(ProgramAccess::Code) || !entry.is_multiple_of(INSTRUCTION)
+        {
             return Err(ElfError::OutOfBounds);
         }
         if let Some(dynamic) = dynamic {
@@ -271,7 +288,7 @@ impl<'a> Image<'a> {
     /// of the program, never into code or constants.
     fn check_fixups(&self) -> Result<(), ElfError> {
         for (_, place, kind) in self.fixups() {
-            if kind != R_AARCH64_RELATIVE {
+            if kind != RELATIVE {
                 return Err(ElfError::Unsupported);
             }
             let place = size(place)?;

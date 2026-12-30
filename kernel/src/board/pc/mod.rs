@@ -5,8 +5,10 @@ use crate::handover::Handover;
 
 pub mod clock;
 pub mod interrupts;
+pub mod keyboard;
 mod port;
 pub mod rng;
+pub mod screen;
 pub mod uart;
 
 pub const NAME: &str = "PC";
@@ -37,6 +39,12 @@ pub fn check_handover() -> Result<(), &'static str> {
         Some(h) => h.check().map(|_| ()),
         None => Err("the loader said nothing"),
     })
+}
+
+/// Takes over the screen the loader described (D112).
+pub fn start_screen() -> Result<(usize, usize), &'static str> {
+    let screen = HANDOVER.with(|h| h.as_ref().map(|h| h.screen));
+    screen::init(screen.ok_or("the loader said nothing")?)
 }
 
 /// Shows `each` the memory that is there and free, as the firmware told

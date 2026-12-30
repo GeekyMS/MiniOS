@@ -43,6 +43,7 @@ pub const FOREVER: u64 = u64::MAX;
 /// What `reply` passes when it hands over no ticket.
 const NO_TICKET: u64 = u64::MAX;
 
+#[cfg(target_arch = "aarch64")]
 core::arch::global_asm!(
     ".section .text._start",
     ".global _start",
@@ -53,6 +54,23 @@ core::arch::global_asm!(
     // Arguments in x0 to x4, the request's number in x5.
     "mov x8, x5",
     "svc #0",
+    "ret",
+    start = sym begin,
+);
+
+// On a PC (D120): a software interrupt, with the number in rax. The
+// arguments are already where the kernel wants them (rdi, rsi, rdx, rcx,
+// r8), and the answer comes back in rax and rdx, as a pair is returned.
+#[cfg(target_arch = "x86_64")]
+core::arch::global_asm!(
+    ".section .text._start",
+    ".global _start",
+    "_start:",
+    "call {start}",
+    "minios_request:",
+    ".global minios_request",
+    "mov rax, r9",
+    "int 0x80",
     "ret",
     start = sym begin,
 );

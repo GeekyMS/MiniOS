@@ -79,3 +79,23 @@ programs!(nap);
 
 #[cfg(any(feature = "test-programs", feature = "test-shell"))]
 programs!(spin);
+
+/// The hostile programs only this processor has: each tries something
+/// only the kernel may do, and must be ended for it.
+#[cfg(feature = "test-programs")]
+type Image = fn() -> &'static [u8];
+#[cfg(feature = "test-programs")]
+pub static HOSTILE: &[(&str, Image)] = &[
+    ("mask_interrupts", mask_interrupts),
+    ("read_system_register", read_system_register),
+    ("change_page_tables", change_page_tables),
+    ("call_el2", call_el2),
+    ("call_el3", call_el3),
+    ("return_to_kernel", return_to_kernel),
+    ("wait_for_interrupt", wait_for_interrupt),
+    ("flush_caches", flush_caches),
+    ("zero_cache_line", zero_cache_line),
+    ("read_clock", read_clock),
+    ("read_cycle_counter", read_cycle_counter),
+    ("misaligned_jump", misaligned_jump),
+];

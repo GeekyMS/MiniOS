@@ -49,10 +49,7 @@ fn good() -> Elf {
         ],
         extra_headers: vec![(GNU_STACK, RW)],
         entry: 0x1000,
-        fixups: vec![
-            (0x2000, R_AARCH64_RELATIVE, 0x1010),
-            (0x2008, R_AARCH64_RELATIVE, 0),
-        ],
+        fixups: vec![(0x2000, RELATIVE, 0x1010), (0x2008, RELATIVE, 0)],
         dynamic: vec![],
     }
 }
@@ -72,7 +69,7 @@ impl Elf {
         b[..4].copy_from_slice(b"\x7fELF");
         b[4..8].copy_from_slice(&[2, 1, 1, 0]);
         b[16..18].copy_from_slice(&3u16.to_le_bytes());
-        b[18..20].copy_from_slice(&183u16.to_le_bytes());
+        b[18..20].copy_from_slice(&MACHINE.to_le_bytes());
         b[20..24].copy_from_slice(&1u32.to_le_bytes());
         b[24..32].copy_from_slice(&self.entry.to_le_bytes());
         b[32..40].copy_from_slice(&64u64.to_le_bytes());
@@ -274,19 +271,13 @@ fn the_start_must_be_code() {
 #[test]
 fn fixups_only_write_data_with_places_inside_the_program() {
     let fix = |f: (u64, u64, u64)| move |e: &mut Elf| e.fixups.push(f);
-    refused(fix((0x1000, R_AARCH64_RELATIVE, 0)), ElfError::OutOfBounds);
-    refused(fix((0x0, R_AARCH64_RELATIVE, 0)), ElfError::OutOfBounds);
-    refused(fix((0x2004, R_AARCH64_RELATIVE, 0)), ElfError::OutOfBounds);
-    refused(fix((0x9000, R_AARCH64_RELATIVE, 0)), ElfError::OutOfBounds);
-    refused(
-        fix((0x2010, R_AARCH64_RELATIVE, 0x5001)),
-        ElfError::OutOfBounds,
-    );
+    refused(fix((0x1000, RELATIVE, 0)), ElfError::OutOfBounds);
+    refused(fix((0x0, RELATIVE, 0)), ElfError::OutOfBounds);
+    refused(fix((0x2004, RELATIVE, 0)), ElfError::OutOfBounds);
+    refused(fix((0x9000, RELATIVE, 0)), ElfError::OutOfBounds);
+    refused(fix((0x2010, RELATIVE, 0x5001)), ElfError::OutOfBounds);
     refused(fix((0x2010, 257, 0)), ElfError::Unsupported);
-    refused(
-        fix((0x2010, R_AARCH64_RELATIVE | 1 << 32, 0)),
-        ElfError::Unsupported,
-    );
+    refused(fix((0x2010, RELATIVE | 1 << 32, 0)), ElfError::Unsupported);
     // The table itself must be inside the file.
     refused(|e| e.dynamic.push((DT_RELA, 0x3000)), ElfError::OutOfBounds);
     refused(|e| e.dynamic.push((DT_RELASZ, 25)), ElfError::Unsupported);

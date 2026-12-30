@@ -16,6 +16,11 @@ pub fn start() -> Result<(), &'static str> {
     controller::init();
     timer::start()?;
     uart::enable_input();
+    // A PC without a PS/2 keyboard still works over the serial line.
+    #[cfg(target_arch = "x86_64")]
+    if let Err(why) = crate::board::keyboard::init() {
+        crate::console::println!("keyboard: not used: {why}");
+    }
     arch::enable_interrupts();
     Ok(())
 }
@@ -48,7 +53,14 @@ pub fn handle() {
             uart::hold_input();
         }
     }
-    // Only those two are switched on. Anything else is a bug, and ignoring
+    // The PC's keyboard goes into the same input as the serial line: one
+    // shell reads both (D122). With no room left, the controller keeps the
+    // next key until `make_room`.
+    #[cfg(target_arch = "x86_64")]
+    if pending.keyboard {
+        arrived |= take_keys();
+    }
+    // Only those are switched on. Anything else is a bug, and ignoring
     // it would bring it straight back, forever.
     if pending.unknown {
         panic!("interrupt from an unknown device");
@@ -67,11 +79,31 @@ pub fn handle() {
 /// Whether input is held because the buffer was full.
 static HELD: AtomicBool = AtomicBool::new(false);
 
+/// Moves typed keys from the PC's keyboard into the input. Says whether
+/// any arrived.
+#[cfg(target_arch = "x86_64")]
+fn take_keys() -> bool {
+    let mut arrived = false;
+    crate::board::keyboard::receive(INPUT.room(), |b| {
+        INPUT.push(b);
+        arrived = true;
+    });
+    if INPUT.room() == 0 {
+        HELD.store(true, Ordering::Relaxed);
+    }
+    arrived
+}
+
 /// Called by the reader after taking bytes: lets input in again.
 pub fn make_room() {
     without_interrupts(|| {
         if HELD.swap(false, Ordering::Relaxed) {
             uart::resume_input();
+            // Keys the keyboard kept while there was no room.
+            #[cfg(target_arch = "x86_64")]
+            if take_keys() {
+                crate::keyboard::wake_reader();
+            }
         }
     });
 }

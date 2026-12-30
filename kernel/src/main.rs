@@ -4,9 +4,6 @@
 #![deny(unsafe_code)]
 // The thread checks run without any programs.
 #![cfg_attr(feature = "test-threads", allow(dead_code))]
-// Until B9b the PC has threads but no programs, so some shared code is not
-// used there yet.
-#![cfg_attr(all(threads, not(programs)), allow(dead_code))]
 
 #[cfg(target_os = "none")]
 extern crate alloc;
@@ -19,7 +16,7 @@ mod arch;
 #[allow(unsafe_code)]
 mod board;
 
-// `threads`: the Pi 3 and the PC. `programs`: the Pi 3 (see `build.rs`).
+// `threads` and `programs`: the Pi 3 and the PC (see `build.rs`).
 #[cfg(any(test, programs))]
 #[forbid(unsafe_code)]
 mod allowance;
@@ -37,6 +34,7 @@ mod crash;
 mod demo;
 #[cfg(programs)]
 #[forbid(unsafe_code)]
+#[cfg_attr(target_arch = "x86_64", allow(dead_code))]
 mod disk;
 #[cfg(any(test, target_arch = "x86_64"))]
 #[forbid(unsafe_code)]
@@ -50,6 +48,9 @@ mod keeper;
 #[cfg(threads)]
 #[forbid(unsafe_code)]
 mod keyboard;
+#[cfg(any(test, target_arch = "x86_64"))]
+#[forbid(unsafe_code)]
+mod keys;
 #[cfg(all(target_os = "none", feature = "test-shell"))]
 #[forbid(unsafe_code)]
 mod keyscan;
@@ -60,6 +61,11 @@ mod kmain;
 #[cfg(any(test, programs))]
 #[forbid(unsafe_code)]
 mod elf;
+#[cfg(any(test, target_arch = "x86_64"))]
+// WHY: on the Mac only the tests use it, not the PC screen.
+#[cfg_attr(not(target_os = "none"), allow(dead_code))]
+#[forbid(unsafe_code)]
+mod font;
 #[cfg(any(test, target_os = "none"))]
 #[forbid(unsafe_code)]
 mod frames;
@@ -74,11 +80,13 @@ mod layout;
 mod memcheck;
 #[cfg(any(test, target_os = "none"))]
 #[forbid(unsafe_code)]
-// Programs, and so their page rules, are Pi 3 only for now (D54).
+// The Pi 4 has no programs, and so needs no page rules for them (D54).
 #[cfg_attr(feature = "pi4", allow(dead_code))]
 mod paging;
 #[cfg(any(test, programs))]
 #[forbid(unsafe_code)]
+// The PC has no card reader we drive (B9c brings its own disk).
+#[cfg_attr(target_arch = "x86_64", allow(dead_code))]
 mod partition;
 #[cfg(all(target_os = "none", feature = "test-programs"))]
 #[forbid(unsafe_code)]
@@ -99,8 +107,14 @@ mod ring;
 #[cfg(all(target_os = "none", feature = "qemu-test"))]
 #[forbid(unsafe_code)]
 mod sabotage;
+#[cfg(any(test, target_arch = "x86_64"))]
+// WHY: on the Mac only the tests use it, not the PC screen.
+#[cfg_attr(not(target_os = "none"), allow(dead_code))]
+#[forbid(unsafe_code)]
+mod screen;
 #[cfg(any(test, programs))]
 #[forbid(unsafe_code)]
+#[cfg_attr(target_arch = "x86_64", allow(dead_code))]
 mod sd;
 #[cfg(all(target_os = "none", feature = "test-selfcheck"))]
 #[forbid(unsafe_code)]

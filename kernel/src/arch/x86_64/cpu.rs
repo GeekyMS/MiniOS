@@ -134,8 +134,11 @@ pub fn protect() -> Result<(), &'static str> {
     }
     set_cr0((cr0() | WRITE_PROTECT | NO_FLOATING_POINT | FLOATING_POINT_ERRORS_INTERNAL) & !0b1010);
     let umip = if has.umip { UMIP } else { 0 };
-    let on = PROGRAMS_CANNOT_READ_THE_CLOCK | GLOBAL_PAGES | SMEP | SMAP | umip;
-    let off = PROGRAMS_CAN_READ_COUNTERS | SSE | FS_GS_BASE | XSAVE | PROTECTION_KEYS;
+    let on = PROGRAMS_CANNOT_READ_THE_CLOCK | SMEP | SMAP | umip;
+    // No global pages (D121): every switch to a program's tables must make
+    // the processor forget the kernel's.
+    let off =
+        GLOBAL_PAGES | PROGRAMS_CAN_READ_COUNTERS | SSE | FS_GS_BASE | XSAVE | PROTECTION_KEYS;
     set_cr4((cr4() | on) & !off);
     Ok(())
 }
@@ -186,6 +189,10 @@ pub fn promised_state() -> alloc::vec::Vec<(&'static str, bool)> {
         (
             "programs cannot read where the kernel's tables are",
             !has().umip || cr4 & UMIP != 0
+        ),
+        (
+            "nothing of the kernel is kept when a program's tables come in",
+            cr4 & GLOBAL_PAGES == 0
         ),
     ]
 }

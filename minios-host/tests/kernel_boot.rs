@@ -865,10 +865,11 @@ fn no_new_unsafe_has_crept_in() {
         ("arch/aarch64/mod.rs", 18),
         ("arch/aarch64/programs.rs", 2),
         ("arch/aarch64/timer.rs", 3),
-        // The PC (B9).
+        // The PC (B9). B9b: entering a program, and reading the flags.
         ("arch/x86_64/cpu.rs", 6),
         ("arch/x86_64/descriptors.rs", 2),
-        ("arch/x86_64/mod.rs", 15),
+        ("arch/x86_64/mod.rs", 17),
+        ("arch/x86_64/programs.rs", 2),
         ("arch/x86_64/timer.rs", 1),
         ("board/pc/port.rs", 2),
     ];

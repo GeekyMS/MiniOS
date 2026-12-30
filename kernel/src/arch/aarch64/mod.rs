@@ -37,7 +37,7 @@ unsafe extern "C" {
 #[cfg(not(feature = "pi4"))]
 #[repr(C)]
 pub struct Context {
-    pub x: [u64; 31],
+    x: [u64; 31],
     sp: u64,
     pub pc: u64,
     /// Only its condition flags ever reach the processor.
@@ -75,6 +75,20 @@ impl Context {
             memory,
             syndrome: 0,
             address: 0,
+        }
+    }
+
+    /// The request it made: its number (x8) and arguments (x0 to x4).
+    pub fn request(&self) -> (u64, [u64; 5]) {
+        let x = &self.x;
+        (x[8], [x[0], x[1], x[2], x[3], x[4]])
+    }
+
+    /// Puts the answer in x0, and the second part, if any, in x1.
+    pub fn answer(&mut self, first: u64, second: Option<u64>) {
+        self.x[0] = first;
+        if let Some(second) = second {
+            self.x[1] = second;
         }
     }
 
@@ -393,6 +407,19 @@ pub fn forget_address_space(number: u8) {
         asm!("dsb ishst", "tlbi aside1, {}", "dsb ish", "isb",
              in(reg) u64::from(number) << 48, options(nostack));
     }
+}
+
+/// What the processor needs to switch to a program's tables: the
+/// address-space number and the top table.
+#[cfg(not(feature = "pi4"))]
+pub fn program_tables(number: u8, top: usize) -> u64 {
+    (u64::from(number) << 48) | top as u64
+}
+
+/// The Pi has no door (D121): programs have tables of their own, and the
+/// kernel's are separate.
+pub fn audit_door() -> Result<(), &'static str> {
+    Ok(())
 }
 
 /// What the kernel's view of program memory should be: the empty table of

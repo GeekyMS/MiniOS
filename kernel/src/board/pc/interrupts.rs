@@ -1,5 +1,6 @@
 //! The PC's interrupt controllers: the processor's own (local APIC: the
-//! timer) and the one for devices (I/O APIC: the serial port). The two old
+//! timer) and the one for devices (I/O APIC: the serial port and the
+//! keyboard). The two old
 //! chips (8259) are moved out of the way and switched off.
 use core::sync::atomic::{AtomicU64, Ordering};
 
@@ -27,15 +28,18 @@ const WINDOW: Register = Register::at(DEVICES + 0x10);
 
 pub const TIMER: u64 = 32;
 const SERIAL: u64 = 33;
+const KEYBOARD: u64 = 34;
 /// False alarms: the old chips' (after moving them to 32 to 47), and the
 /// local controller's.
 const FALSE_ALARMS: [u64; 3] = [39, 47, 255];
-/// The serial port's line on the device controller.
+/// The serial port's and the keyboard's lines on the device controller.
 const SERIAL_LINE: u32 = 4;
+const KEYBOARD_LINE: u32 = 1;
 
 pub struct Pending {
     pub timer: bool,
     pub serial: bool,
+    pub keyboard: bool,
     pub unknown: bool,
 }
 
@@ -80,8 +84,10 @@ pub fn init() {
         set_device_register(0x11 + 2 * line, 0);
     }
     let me = LOCAL_ID.read() >> 24;
-    set_device_register(0x11 + 2 * SERIAL_LINE, me << 24);
-    set_device_register(0x10 + 2 * SERIAL_LINE, SERIAL as u32);
+    for (line, vector) in [(SERIAL_LINE, SERIAL), (KEYBOARD_LINE, KEYBOARD)] {
+        set_device_register(0x11 + 2 * line, me << 24);
+        set_device_register(0x10 + 2 * line, vector as u32);
+    }
 }
 
 /// Called first for every interrupt.
@@ -99,6 +105,7 @@ pub fn pending() -> Pending {
     Pending {
         timer: vector == TIMER,
         serial: vector == SERIAL,
-        unknown: ![TIMER, SERIAL].contains(&vector) && !FALSE_ALARMS.contains(&vector),
+        keyboard: vector == KEYBOARD,
+        unknown: ![TIMER, SERIAL, KEYBOARD].contains(&vector) && !FALSE_ALARMS.contains(&vector),
     }
 }

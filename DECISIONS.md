@@ -971,3 +971,17 @@ whoever reaches the cable or the VM's serial port).
   card tests stay on the Pi.
 - Every Pi boot test, the B8 attack suite included, also runs on the PC
   (D110).
+
+## D124. The screen keeps no copy of what it shows (decided by Raza)
+- **What:** the PC's screen keeps no letters in kernel memory. It scrolls
+  by moving the pixels already on the screen, and remembers only where its
+  cursor is. The only copy of what is shown is the screen itself.
+- **Why:** the shell shows what is typed, so a letter grid in the kernel
+  kept every typed line, even one dropped with Ctrl-C. That broke the B7
+  defense that a dropped line leaves no copy in memory (D101), found by its
+  test once the screen was on.
+- **Rejected:** keeping the grid and loosening the test to accept the
+  screen's copy (simpler and faster, but a second copy of everything typed
+  for as long as it is on screen).
+- **Cost:** scrolling reads screen memory, which is slow on real PCs.
+  Not measured.

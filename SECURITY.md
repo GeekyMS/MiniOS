@@ -5,7 +5,7 @@ from the start (D31). This file records what we defend against, how, and
 where each defense gets built. Read it before every milestone and update it
 in the same commit as the code.
 
-**Status: B8 done. The kernel runs untrusted programs at EL0, each in its
+**Status: B9b done. The kernel runs untrusted programs at EL0, each in its
 own memory, and survives a set of hostile ones. Programs can do only what
 their tickets allow (D66), and start other programs with part of what they
 hold. The file system is a program like any other (D33), reached by
@@ -17,8 +17,11 @@ command with tickets for exactly what its line names (D94, D95). B8
 attacked every defense again, closed the ways to hog the machine, and made
 each defense below name the test that attacks it, checked by a test of its
 own (D104). B9a starts the same kernel on a PC, through our own UEFI
-loader, and refuses a processor without NX, SMEP and SMAP (D111, D115);
-programs follow on the PC in B9b.** Nothing here counts as a defense until a test attacks it and
+loader, and refuses a processor without NX, SMEP and SMAP (D111, D115).
+B9b runs programs on the PC behind a "door": while a program runs, its
+page tables hold nothing of the kernel but the few pages that lead back in
+(D121). The PC has its own screen, drawn in MiniOS's own letters, and its
+keyboard (D119, D122).** Nothing here counts as a defense until a test attacks it and
 the attack fails.
 
 Hardware facts below were written from general knowledge of the boards.
@@ -411,14 +414,14 @@ Known gaps:
 ## The PC (B9a)
 
 The same kernel now also starts on an x86-64 PC (D110), in QEMU, through our
-own UEFI loader (D111). On the PC so far: printing, faults, memory,
-threads, typed input. Programs, the disk, the IOMMU and Secure Boot come in
-B9b and B9c.
+own UEFI loader (D111). In B9a: printing, faults, memory, threads, typed
+input. Programs, screen and keyboard came in B9b (below); the disk, the
+IOMMU and Secure Boot come in B9c.
 
 | Attack | Defense | Status | Tests |
 |---|---|---|---|
 | Running on a processor that cannot keep data from running, or keep the kernel out of program memory | The kernel checks for NX, SMEP, SMAP and hardware random numbers first and refuses to start without them, saying why (D115) | Tested with QEMU processors that lack each one | `a_pc_without_the_protections_minios_needs_is_refused` |
-| The kernel running or touching program memory by mistake | SMEP and SMAP on, before anything else | Partial: on, checked by the self-check. Attacked once programs run on the PC (B9b) | `boot_leaves_the_pc_processor_in_the_promised_state` |
+| The kernel running or touching program memory by mistake | SMEP and SMAP on, before anything else | Tested since B9b: the kernel's attempts to read program memory and the program that switches SMAP off are both stopped | `boot_leaves_the_pc_processor_in_the_promised_state`, `the_pc_kernel_cannot_see_program_memory`, `hostile_programs_are_ended_on_a_pc_and_the_kernel_carries_on` |
 | Writing kernel code, running kernel data | The same page rules as on the Pi, in the PC's format, audited at every boot; the kernel also obeys read-only pages (WP) | Tested; both formats also checked on the Mac | `the_pc_kernel_cannot_change_its_code_or_run_its_data`, `each_kind_of_access_has_exactly_its_rights_on_a_pc`, `the_audit_notices_broken_rules_on_a_pc` |
 | Running off a stack, or past the heap | Guard pages, and an emergency stack for faults that come with a broken stack: on a PC, running off a stack shows as a fault while handling a fault | Tested, kernel stack, thread stack and heap | `running_off_a_pc_stack_or_heap_is_caught`, `pc_faults_are_reported_and_stop_the_kernel` |
 | Leftovers from the firmware or an earlier system handed out | Frames wiped before first use and when freed | Tested with junk planted before boot and the firmware's own leftovers | `pc_kernel_memory_is_wiped_refused_and_big_enough` |
@@ -426,7 +429,7 @@ B9b and B9c.
 | Interrupts corrupting a thread's registers, threads disturbing each other | Every register an interrupt may change is saved; threads switch only on the scheduler core's decision | Tested | `pc_interrupts_leave_every_register_intact`, `pc_threads_share_the_processor_and_keep_out_of_each_others_way` |
 | A flood of typed input | Bounded work per interrupt; input held while the buffer is full | Tested: nothing lost, the kernel keeps up. In QEMU neither the hold nor asking again for leftover input is needed to pass (removing each changed nothing); kept for real serial chips | `a_flood_of_input_cannot_stall_the_pc_kernel` |
 | A tampered or malformed kernel file | The loader checks every part before copying it, refuses anything that would need fixing up after loading or lands outside 1 to 8 MB, and the kernel checks the loader's memory list | Tested on the Mac | `a_bad_kernel_is_refused`, `a_broken_handover_is_refused` |
-| Leftover processor features programs could use against the kernel | Floating point and vector units off, programs cannot read the cycle counter or performance counters, nor where the kernel's tables are (UMIP, when present) | Partial: on, checked by the self-check; attacked from programs in B9b | `boot_leaves_the_pc_processor_in_the_promised_state` |
+| Leftover processor features programs could use against the kernel | Floating point and vector units off, programs cannot read the cycle counter or performance counters, nor where the kernel's tables are (UMIP, when present) | Tested since B9b: programs that try each one are ended | `boot_leaves_the_pc_processor_in_the_promised_state`, `hostile_programs_are_ended_on_a_pc_and_the_kernel_carries_on` |
 | `unsafe` spreading in the loader | Denied in the loader except its one firmware module | Tested | `the_loader_keeps_unsafe_to_its_firmware_module` |
 
 Known gaps:
@@ -444,6 +447,61 @@ Known gaps:
 - The loader's temporary page tables and the handover page stay reserved
   for good (about 30 KB).
 - Not tried on a real PC or a VM other than QEMU (D117).
+
+## Programs, screen and keyboard on the PC (B9b)
+
+Programs now run on the PC at ring 3, with the same tickets, files and
+shell as on the Pi. Requests use a software interrupt (D120). While a
+program runs, its page tables hold only "the door": the code that takes
+the processor from a program into the kernel and back, and the few
+processor tables that code needs (D121). Everything else of the kernel is
+not there at all, so neither the program nor the processor's guesses on
+its behalf can reach it.
+
+| Attack | Defense | Status | Tests |
+|---|---|---|---|
+| A program reading, writing or running kernel memory | Not in its page tables at all: each program's tables hold only the door, kernel-only (D121). The kernel's pages are no longer kept across a switch of page tables (no global pages) | Tested: every page of a program's tables is checked to be either the program's own or the door, at every boot with programs; reads of the door and beyond it are stopped | `hostile_programs_are_ended_on_a_pc_and_the_kernel_carries_on`, `boot_leaves_the_pc_processor_in_the_promised_state`, `program_pages_on_a_pc_are_never_writable_and_runnable` |
+| Reading kernel memory through the processor's guesses (Meltdown) | The same: what is not in the tables cannot be guessed at. Only the door is, and it holds no secrets | Partial: the tables are checked, the leak itself cannot be tried in QEMU, which does not guess ahead | `hostile_programs_are_ended_on_a_pc_and_the_kernel_carries_on` |
+| A program using instructions only the kernel may use | Ring 3: port I/O, control and model registers, the descriptor tables, interrupts off, halting, cache flushes, the cycle counter, vector registers all refused, and the program ended | Tested, one hostile program each (one exception below) | `hostile_programs_are_ended_on_a_pc_and_the_kernel_carries_on` |
+| A program entering the kernel anywhere but its one door | Only the request interrupt (`int 0x80`) may be raised by a program; every other entry, far jumps and calls into kernel code are refused | Tested | `hostile_programs_are_ended_on_a_pc_and_the_kernel_carries_on` |
+| A program switching SMAP off for the kernel (the AC flag) | Each entry clears AC before anything else; the kernel stops if AC is ever found set after a program; the flags a program may keep are masked on every return to it | Tested: removing the clearing makes the attack suite fail | `hostile_programs_are_ended_on_a_pc_and_the_kernel_carries_on` |
+| A program stepping through code one instruction at a time (the trap flag) | The processor clears the flag on every entry to the kernel; a program that sets it for itself is ended at its next instruction | Tested. The mask on the way back is a second guard, not tested on its own: with it removed, the suite still passes | `hostile_programs_are_ended_on_a_pc_and_the_kernel_carries_on` |
+| A program planting segment values for the kernel to use | The kernel never uses segment bases and never swaps them (`swapgs`); they are zeroed on every entry to a program | Partial: a program trying `swapgs` is ended; no program plants values first | `hostile_programs_are_ended_on_a_pc_and_the_kernel_carries_on` |
+| A program's registers left on the door's stack, which every program's tables hold | They are copied out and the stack wiped before the kernel goes on | Tested: the attack suite checks the stack is clean after every program has run; removing the wipe makes it fail | `hostile_programs_are_ended_on_a_pc_and_the_kernel_carries_on` |
+| A program reading the screen, or drawing on it | Screen memory is mapped for the kernel only, never into a program (D123) | Tested: the door check above covers every program's tables | `hostile_programs_are_ended_on_a_pc_and_the_kernel_carries_on` |
+| A screen from the firmware placed over memory the kernel or programs use | The loader passes what the firmware says; the kernel checks it is page-aligned, big enough for its size, above all RAM and clear of every free range before mapping it; every pixel written is checked to lie on the screen | Tested on the Mac | `a_screen_is_checked_before_use`, `a_broken_handover_is_refused` |
+| A typed line kept in kernel memory by the screen | The screen keeps no copy of what it shows, only where its cursor is: it scrolls by moving its own pixels, and the cursor is drawn by turning pixels around (D124) | Tested: with a letter grid, as first built, the dropped-line scan found the line in the kernel's heap; now it finds it nowhere | `a_dropped_line_leaves_no_copy_in_pc_memory`, `a_release_pc_is_typed_on_at_its_keyboard_and_shows_it_on_screen` |
+| Someone at the serial port typing into a release build | Release builds read only the keyboard; test builds read the serial line too (D122) | Tested | `a_release_pc_is_typed_on_at_its_keyboard_and_shows_it_on_screen` |
+| A command reading what is typed | As on the Pi: one input, readable only with the keyboard ticket, which only the shell holds | Tested | `ctrl_c_stops_a_command_on_a_pc_and_commands_cannot_reach_the_keyboard` |
+| A stuck, missing or flooding keyboard controller hanging the kernel | Every wait on the controller is bounded; at most 32 key codes per interrupt; with the input full, the controller keeps the next key and sends no more interrupts until there is room | Partial: a missing controller is tested; a flood of keys is not | `a_pc_without_a_ps2_keyboard_is_used_over_serial` |
+| Odd key codes turned into control bytes the shell does not expect | The translator only ever gives printable letters, Enter, Backspace, and Ctrl with a letter | Tested on the Mac with every code | `keys_that_type_nothing` |
+
+Known gaps:
+- **Spectre-type leaks are not defended (D121).** The door keeps kernel
+  memory out of a program's reach, but the kernel itself takes no steps
+  against a program steering its guesses while it handles a request.
+- **Cache flushes from programs (`wbinvd`, `invd`) are not refused in
+  QEMU**, which does not check them at ring 3. Real processors refuse them;
+  the hostile program that tries is expected to end normally in QEMU, so
+  this defense is untested.
+- **Under a real hypervisor, `vmcall` from a program is answered by the
+  hypervisor** (KVM refuses it and returns to the program) instead of
+  ending it. Not a way in, but the test's expectation holds only in QEMU.
+- **Many real laptops have no PS/2 keyboard controller**, only USB, unless
+  the firmware imitates one. Such a PC is used over the serial line until
+  a USB keyboard driver exists (B9c or later).
+- The screen's size and layout come from the firmware and are believed
+  once checked as above. The firmware is trusted anyway (D38).
+- What is typed stays visible on the screen until it scrolls away, as on
+  any terminal; the shell does not hide what is typed.
+- Drawing and scrolling run with interrupts off, as all console output
+  does. With the screen on, the longest wait for the processor in the
+  attack suite went from 59 to 80 ms in QEMU (the limit is 1 s).
+- No PCID: every request and every interrupt from a program empties the
+  processor's address cache. A speed cost, not measured.
+- The door's processor tables (GDT, IDT, TSS) can be read by the
+  processor's guesses, as on Linux. They hold addresses inside the door,
+  which reveal nothing because MiniOS does not move the kernel around.
 
 ## The GPU and DMA path (D38)
 

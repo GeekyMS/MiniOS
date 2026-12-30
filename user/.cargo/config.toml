@@ -11,3 +11,17 @@ rustflags = [
     "-C", "link-arg=-zmax-page-size=4096",
     "-C", "link-arg=-znognustack",
 ]
+
+# The PC's programs (D110): the same rules. Rust's PC target assumes
+# kernel addresses unless told otherwise; programs live in the lower half.
+[target.x86_64-unknown-none]
+rustflags = [
+    "-C", "relocation-model=pie",
+    "-C", "code-model=small",
+    "-C", "link-arg=-pie",
+    "-C", "link-arg=--no-dynamic-linker",
+    "-C", "link-arg=-znorelro",
+    "-C", "link-arg=-zseparate-loadable-segments",
+    "-C", "link-arg=-zmax-page-size=4096",
+    "-C", "link-arg=-znognustack",
+]

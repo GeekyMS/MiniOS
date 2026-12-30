@@ -4,6 +4,7 @@
 use alloc::vec::Vec;
 use core::ops::Range;
 
+use crate::arch;
 use crate::arch::lock::Lock;
 use crate::arch::memory::{
     self, ProgramFrame, allocate_frame, allocate_program_frame, contents, free_frame,
@@ -19,6 +20,15 @@ use crate::paging::{
 
 /// Each program's stack.
 const STACK_PAGES: usize = 4;
+
+/// Which of a program's tables has an entry per 1 GB (`index(_, 1)`). On
+/// the Pi that is the top one. A PC has one level more: the top table's
+/// first entry links to that table, and its last is the door into the
+/// kernel (D121), the same for every program.
+#[cfg(target_arch = "x86_64")]
+const FIRST: usize = 1;
+#[cfg(not(target_arch = "x86_64"))]
+const FIRST: usize = 0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SpaceError {
@@ -154,6 +164,16 @@ impl Space {
         space.charge(1)?;
         let top = allocate_frame().ok_or(SpaceError::NoMemory)?;
         push(&mut space.tables, top)?;
+        #[cfg(target_arch = "x86_64")]
+        {
+            space.charge(1)?;
+            let first = allocate_frame().ok_or(SpaceError::NoMemory)?;
+            let link = program_link(first.address());
+            push(&mut space.tables, first)?;
+            let top = space.table(0).ok_or(SpaceError::NoMemory)?;
+            set(top, 0, link);
+            set(top, 511, arch::door_entry());
+        }
         let base = layout.code;
         for page in 0..code_pages {
             let fill = |bytes: &mut [u8; FRAME_SIZE]| code.fill(page, base, bytes);
@@ -175,7 +195,7 @@ impl Space {
     /// What the processor needs to switch to this memory.
     pub fn register(&self) -> u64 {
         let top = self.tables.first().map_or(0, Frame::address);
-        (u64::from(self.number) << 48) | top as u64
+        arch::program_tables(self.number, top)
     }
 
     pub fn is_stack_guard(&self, address: u64) -> bool {
@@ -232,7 +252,7 @@ impl Space {
         let address = self.region(part).end();
         // The program never runs while the kernel changes its tables, so
         // the order of these writes does not matter to the processor.
-        let level_2 = self.link(0, index(address, 1))?;
+        let level_2 = self.link(FIRST, index(address, 1))?;
         let level_3 = self.link(level_2, index(address, 2))?;
         self.charge(1)?;
         let Some(mut frame) = allocate_program_frame() else {
@@ -366,7 +386,7 @@ impl Space {
             };
             for at in 0..FRAME_SIZE / 8 {
                 let entry = get(table, at);
-                if entry == 0 {
+                if entry == 0 || is_door(which, at, entry) {
                     continue;
                 }
                 if let Some(target) = link_target(entry) {
@@ -415,6 +435,17 @@ enum Part {
 /// The program's memory does not cover the addresses in a request.
 #[derive(Debug)]
 pub struct BadAddress;
+
+/// Whether this entry is the door into the kernel, where it belongs.
+#[cfg(target_arch = "x86_64")]
+fn is_door(table: usize, at: usize, entry: u64) -> bool {
+    table == 0 && at == 511 && entry == arch::door_entry()
+}
+
+#[cfg(not(target_arch = "x86_64"))]
+fn is_door(_: usize, _: usize, _: u64) -> bool {
+    false
+}
 
 fn push(tables: &mut Vec<Frame>, frame: Frame) -> Result<(), SpaceError> {
     if tables.try_reserve(1).is_err() {

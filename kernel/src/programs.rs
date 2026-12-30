@@ -104,36 +104,9 @@ static BUILT_IN: &[(&str, Kind)] = &[
     #[cfg(feature = "test-programs")]
     ("overflow_stack", Kind::Flat(images::overflow_stack)),
     #[cfg(feature = "test-programs")]
-    ("mask_interrupts", Kind::Flat(images::mask_interrupts)),
-    #[cfg(feature = "test-programs")]
-    (
-        "read_system_register",
-        Kind::Flat(images::read_system_register),
-    ),
-    #[cfg(feature = "test-programs")]
-    ("change_page_tables", Kind::Flat(images::change_page_tables)),
-    #[cfg(feature = "test-programs")]
-    ("call_el2", Kind::Flat(images::call_el2)),
-    #[cfg(feature = "test-programs")]
-    ("call_el3", Kind::Flat(images::call_el3)),
-    #[cfg(feature = "test-programs")]
-    ("return_to_kernel", Kind::Flat(images::return_to_kernel)),
-    #[cfg(feature = "test-programs")]
-    ("wait_for_interrupt", Kind::Flat(images::wait_for_interrupt)),
-    #[cfg(feature = "test-programs")]
-    ("flush_caches", Kind::Flat(images::flush_caches)),
-    #[cfg(feature = "test-programs")]
-    ("zero_cache_line", Kind::Flat(images::zero_cache_line)),
-    #[cfg(feature = "test-programs")]
-    ("read_clock", Kind::Flat(images::read_clock)),
-    #[cfg(feature = "test-programs")]
-    ("read_cycle_counter", Kind::Flat(images::read_cycle_counter)),
-    #[cfg(feature = "test-programs")]
     ("use_floating_point", Kind::Flat(images::use_floating_point)),
     #[cfg(feature = "test-programs")]
     ("breakpoint", Kind::Flat(images::breakpoint)),
-    #[cfg(feature = "test-programs")]
-    ("misaligned_jump", Kind::Flat(images::misaligned_jump)),
     #[cfg(feature = "test-programs")]
     ("bad_requests", Kind::Flat(images::bad_requests)),
     #[cfg(feature = "test-programs")]
@@ -166,9 +139,28 @@ static BUILT_IN: &[(&str, Kind)] = &[
     ("recycler", Kind::Flat(images::recycler)),
 ];
 
+/// The hostile programs that only make sense on this processor, after
+/// those of `BUILT_IN` (test builds only).
+#[cfg(feature = "test-programs")]
+fn hostile() -> impl Iterator<Item = (&'static str, Kind)> {
+    images::HOSTILE
+        .iter()
+        .map(|&(name, code)| (name, Kind::Flat(code)))
+}
+
+#[cfg(not(feature = "test-programs"))]
+fn hostile() -> impl Iterator<Item = (&'static str, Kind)> {
+    core::iter::empty()
+}
+
+/// Every built-in program, in the order of their numbers.
+fn all() -> impl Iterator<Item = (&'static str, Kind)> {
+    BUILT_IN.iter().copied().chain(hostile())
+}
+
 /// The number of a built-in program, for a start ticket.
 pub fn built_in(name: &str) -> Option<u8> {
-    let at = BUILT_IN.iter().position(|(n, _)| *n == name)?;
+    let at = all().position(|(n, _)| n == name)?;
     u8::try_from(at).ok()
 }
 
@@ -334,8 +326,8 @@ fn launch(
     starter: Option<usize>,
     text: Vec<u8>,
 ) -> Result<Started, StartError> {
-    let &(name, kind) = BUILT_IN
-        .get(usize::from(number))
+    let (name, kind) = all()
+        .nth(usize::from(number))
         .ok_or(StartError::NoSuchProgram)?;
     let code = match kind {
         Kind::Flat(bytes) => Code::Flat(bytes()),
@@ -559,22 +551,21 @@ impl Program {
                 }
                 Stopped::Request => {}
             }
-            let x = &self.context.x;
-            let request = requests::decode(x[8], [x[0], x[1], x[2], x[3], x[4]]);
+            let (number, arguments) = self.context.request();
+            let request = requests::decode(number, arguments);
             let answer = match request {
                 Ok(Request::Exit(code)) => return Ending::Exited(code),
                 Ok(request) => self.serve(request),
                 Err(refusal) => Err(refusal),
             };
             let (first, second) = answer.unwrap_or_else(|r| (r.answer(), 0));
-            self.context.x[0] = first;
-            if request.is_ok_and(|r| r.answers_twice()) {
-                self.context.x[1] = second;
-            }
+            let twice = request.is_ok_and(|r| r.answers_twice());
+            self.context.answer(first, twice.then_some(second));
         }
     }
 
-    /// Carries out a request. The answer goes in x0, and for wait also x1.
+    /// Carries out a request. The answer goes in the first answer register,
+    /// and for wait also the second.
     fn serve(&mut self, request: Request) -> Result<(u64, u64), Refusal> {
         let one = |value: u64| Ok((value, 0));
         match request {

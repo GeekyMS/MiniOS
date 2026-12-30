@@ -101,9 +101,19 @@ pub fn init() -> Result<(), MapError> {
     Ok(())
 }
 
+/// Gives the kernel, and only the kernel, a device's memory found while
+/// starting: a PC's screen (D123). Never over memory already mapped.
+#[cfg(target_arch = "x86_64")]
+pub fn map_device(start: usize, end: usize) -> Result<(), MapError> {
+    TABLES.map(start, end, Access::Device)?;
+    super::tables_changed();
+    Ok(())
+}
+
 /// Checks the rules now in force.
 pub fn audit() -> Result<(), &'static str> {
-    TABLES.audit()
+    TABLES.audit()?;
+    super::audit_door()
 }
 
 /// Whether an address is in one of the gaps around the stacks and heap.
