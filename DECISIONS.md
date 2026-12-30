@@ -1075,3 +1075,18 @@ outside the IOMMU's watch.
 IOMMU on, while the firmware and loader run. For now the IOMMU is turned
 on as the kernel's first device step, and the kernel prints whether the
 firmware promised to keep its own DMA protection on during startup.
+
+## D132. Two lines through the interrupt filter, handled the hybrid way (Raza)
+On a PC the keyboard and serial port interrupt through the I/O APIC, and
+with the IOMMU's interrupt filter on (D127) those would be blocked too. So
+the filter lets exactly two interrupts through: the keyboard's and the
+serial port's, and only from the I/O APIC, whose identity the filter
+checks. No device that copies memory may raise any interrupt.
+Those two lines are handled the hybrid way (as in network drivers'
+"NAPI"): the first byte interrupts, which answers at once; the line is
+then switched off and polled on each timer tick while bytes keep coming,
+and switched back on once it is quiet. Interrupts are good at answering
+at once; polling holds up against a flood.
+**Rejected:** polling them only (up to 10 ms late, and fast serial input
+overflows the port's 16-byte buffer between checks); leaving old-style
+interrupts unfiltered (any device could fake one).
