@@ -34,6 +34,9 @@ dependencies = [
 [[package]]
 name = "minios-fat"
 version = "0.1.0"
+dependencies = [
+ "minios-fat",
+]
 
 [[package]]
 name = "minios-user"

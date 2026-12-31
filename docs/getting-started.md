@@ -10,7 +10,7 @@ from the repository root.
 | | Version used | Pinned in the repository? |
 |---|---|---|
 | macOS (Apple silicon) | Darwin 25 | — |
-| Rust | 1.98.1 (stable) | No |
+| Rust | 1.98.1 (stable) | Yes, `rust-toolchain.toml` |
 | QEMU | 11.2.0, from Homebrew | No |
 | UEFI firmware | edk2, shipped with Homebrew's QEMU | No |
 
@@ -23,9 +23,11 @@ and this has not been tried.
 
 ```bash
 brew install qemu
-rustup target add aarch64-unknown-none-softfloat x86_64-unknown-none x86_64-unknown-uefi
-rustup component add llvm-tools
 ```
+
+Rust comes from [rustup](https://rustup.rs). The repository pins the
+version, the three targets and `llvm-tools` in `rust-toolchain.toml`;
+rustup installs them the first time `cargo` runs in the repository.
 
 | Prerequisite | Needed for |
 |---|---|

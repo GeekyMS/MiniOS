@@ -5,4 +5,4 @@ edition.workspace = true
 
 [dependencies]
 minios-user = { path = "../runtime" }
-minios-fat = { path = "../../minios-fat" }
+minios-fat = { path = "../minios-fat" }

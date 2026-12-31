@@ -1204,6 +1204,16 @@ deleting the course material (moved to `docs/history/` instead).
   twice, in different places, and fails if they differ. If something
   varies that cannot be removed simply, the agent stops and asks.
 - The old clippy lints are fixed first, so that clippy can be an error.
+- **How the builds were made reproducible** (found while building; Raza
+  agreed to each step): the repository's folder is stripped from file
+  paths in the programs (`--remap-path-prefix`, added by `kernel/build.rs`);
+  the programs reach `minios-fat` through a link inside `user/`
+  (`user/minios-fat`), because Cargo names a library by its full folder
+  path when it lies outside the workspace, and that name decides the
+  order of the code; a release loader is linked with no separate debug
+  file and a date stamp made from its contents (`loader/build.rs`).
+  Development builds keep all their debug information. The check is
+  `kernel/check-reproducible.sh`.
 *Rejected:* Linux runners (Linux validation is deferred); Mac tests only
 (would skip most security tests); automatic retries; `cargo-nextest` and
 community actions (outside code); reproducible inputs only (not what

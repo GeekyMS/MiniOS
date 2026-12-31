@@ -118,10 +118,7 @@ cargo build -p minios-core -p kernel --target aarch64-unknown-none-softfloat
 cargo build -p kernel --target x86_64-unknown-none
 ```
 
-There is no CI; these are run locally. `cargo clippy --workspace
---all-targets -- -D warnings` currently reports lints in older code
-(`collapsible_if` and `field_reassign_with_default` in `minios-core`, and
-a `chunks_exact` and a `type_complexity` finding in
-`minios-host/tests/kernel_boot.rs`) that appeared with a newer Rust
-version; they are left until the toolchain is pinned. New code is kept
-clippy-clean.
+There is no CI yet; these are run locally. `cargo clippy --workspace
+--all-targets -- -D warnings` is clean, and release builds can be checked
+for reproducibility with `kernel/check-reproducible.sh` (see
+[Build](build.md#reproducible-builds)).

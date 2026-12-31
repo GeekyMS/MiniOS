@@ -980,3 +980,41 @@ an up-to-date `ARCHITECTURE.md` (F9).
     audit), and on the Pi, `ls card:` in the Ctrl-C test ("that disk's
     file system did not answer in time"). Both are about how busy the Mac
     is, not about B9c's code; the Pi one is new to this list.
+
+## B10a — a pinned toolchain and reproducible builds (D135)
+
+Release builds of the same commit were made in two fresh clones at
+different paths (one with a space in it) and their SHA-256 sums compared:
+the Pi kernel, its raw image, the PC kernel and the PC loader.
+
+1. Before any change, all four differed. The clone's full path was inside
+   them: the programs depend on `minios-fat`, which lies outside `user/`,
+   so its file path was written out in full (panic messages carry it).
+   Paths inside a workspace were already relative.
+2. With the repository's folder stripped from paths, the files still
+   differed. Cargo gives each library an internal name, made from its full
+   path when it lies outside the workspace. The name appears in the
+   programs' symbols and decides the order of their code, so the `fs`
+   program came out with its functions in a different order. Removing the
+   symbols hid the names but not the order (the PC kernel matched once by
+   chance, then not). The fix that works is a link, `user/minios-fat`, so
+   the library is inside the workspace. Symbols are then kept.
+3. Telling Cargo "do not strip" also turns off its default of dropping
+   debug details in release builds: the Pi kernel grew past what the boot
+   page tables cover and failed to link. So nothing is passed.
+4. The loader still differed by 10 bytes: the linker writes the build time
+   and links a separate debug file. Cargo's `strip` setting reaches the
+   compiler but does not change this for UEFI programs (`/DEBUG` is passed
+   regardless). `/Brepro` alone was not enough. `/DEBUG:NONE` with
+   `/Brepro`, from `loader/build.rs` in release builds only, works.
+   Development builds still have the debug file, and the kernels' and
+   programs' debug sections and symbols.
+5. With all of it, the four files are identical in both clones and in the
+   working repository. `kernel/check-reproducible.sh` repeats the check; run
+   on the commit before these changes it reports every file as different.
+6. The release boot tests (Pi 3, Pi 4, PC, Secure Boot) start files with
+   the same SHA-256 as the checked ones, and pass.
+7. The full run: 307 passed, 2 failed, both timing checks under load that
+   passed when run alone: the Pi attack suite ran out of time during the
+   printing flood, and on the PC one thread waited 91 ms in the fairness
+   check.

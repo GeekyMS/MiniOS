@@ -11,13 +11,37 @@ Step-by-step instructions are in [Getting started](../getting-started.md).
 
 | Requirement | Notes |
 |---|---|
-| Rust, stable | Developed with 1.98.1. **Not pinned**: there is no `rust-toolchain.toml` |
+| Rust 1.98.1 | Pinned in [`rust-toolchain.toml`](../../rust-toolchain.toml), with the targets and components below: rustup installs them on the first build (D135) |
 | Targets `aarch64-unknown-none-softfloat`, `x86_64-unknown-none`, `x86_64-unknown-uefi` | Pi kernel and programs; PC kernel and programs; PC loader |
 | Component `llvm-tools` | `llvm-objcopy`, for the Pi's raw image |
 | QEMU with edk2 firmware | Developed with 11.2.0 from Homebrew |
 | `osslsigncode`, `virt-fw-vars`, `openssl` | Secure Boot test only; `kernel/secure-boot-tools.sh` sets up the first two |
 
 Editions: every crate uses Rust 2024.
+
+## Reproducible builds
+
+Release builds are byte-for-byte reproducible (D135): the same commit,
+built with the pinned toolchain anywhere, gives identical files. This
+covers the four files MiniOS ships: the Pi kernel and its raw image, the
+PC kernel and the PC loader. To check:
+
+```bash
+kernel/check-reproducible.sh <new folder>
+```
+
+It clones the current commit twice, at different paths, builds both and
+compares the SHA-256 sums. Three things make it work:
+
+| What would differ | How it is removed |
+|---|---|
+| The repository's folder, in the programs' file paths | `kernel/build.rs` builds the programs with `--remap-path-prefix` |
+| The programs' internal name for `minios-fat`, which Cargo makes from its full path because it lies outside `user/`; the name sets the order of the code | `user/minios-fat` is a link to `../minios-fat`, so the path is inside the workspace |
+| The loader's build date and its link to a separate debug file | [`loader/build.rs`](../../loader/build.rs) passes `/DEBUG:NONE` and `/Brepro` to the linker, in release builds only |
+
+Development builds are not reproducible and keep all their debug
+information. Checked on macOS only; the same toolchain on Linux has not
+been compared.
 
 ## Workspaces
 

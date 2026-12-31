@@ -31,8 +31,8 @@ multicore, signals, pipes, blocking I/O, SD card writes, HDMI output.
 - Check by hand the two commands that need QEMU's window:
   `MINIOS_SCREEN=1 cargo pc` and typing into `cargo pc --release`.
 - CI: run the tests automatically on each push (there is none yet).
-- Pin the Rust version, then fix the clippy lints in older code
-  (`minios-core`, `minios-host/tests/kernel_boot.rs`).
+- ~~Pin the Rust version, then fix the clippy lints in older code~~
+  Done (D135), with byte-for-byte reproducible release builds.
 - Rename `card:` on the PC (the shell's help text says "the SD card"), and
   the comment in `user/shell/src/main.rs` that says the same.
 - Try the build and the PC runner on Linux, where QEMU's UEFI firmware is
