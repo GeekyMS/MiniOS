@@ -99,6 +99,18 @@ fn build_programs(user: &Path, out: &Path, target: &str) {
     );
     let built_in = out.join("user");
     let cargo = env::var("CARGO").unwrap_or_else(|_| "cargo".into());
+    // WHY: `minios-fat` is outside the programs' workspace, so its absolute
+    // path would end up in the programs, and through them in the kernel.
+    // Written relative to the repository instead, so that builds in
+    // different places give identical files (D135).
+    let root = user
+        .parent()
+        .expect("user/ is inside the repository")
+        .canonicalize()
+        .expect("cannot find the repository");
+    let remap = format!("--remap-path-prefix={}/=", root.display());
+    let toml = remap.replace('\\', "\\\\").replace('"', "\\\"");
+    let extra = format!("target.{target}.rustflags=[\"{toml}\"]");
     // A separate build with its own settings: none of the kernel's own may
     // leak in.
     let status = Command::new(cargo)
@@ -109,6 +121,8 @@ fn build_programs(user: &Path, out: &Path, target: &str) {
             "--offline",
             "--target",
             target,
+            "--config",
+            &extra,
         ])
         .current_dir(user)
         .env("CARGO_TARGET_DIR", &built_in)

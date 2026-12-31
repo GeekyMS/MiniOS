@@ -1,7 +1,12 @@
 [build]
 target = "aarch64-unknown-none-softfloat"
+
 # Programs run wherever the kernel puts them (D70): code that works at any
 # address, each part starting on its own page, nothing writable and runnable.
+# WHY: in target tables, not `build.rustflags`, so that the kernel's build
+# can add to them (`--remap-path-prefix`, D135): cargo uses a target's flags
+# instead of `build.rustflags`, never both.
+[target.aarch64-unknown-none-softfloat]
 rustflags = [
     "-C", "relocation-model=pie",
     "-C", "link-arg=-pie",
