@@ -118,7 +118,24 @@ cargo build -p minios-core -p kernel --target aarch64-unknown-none-softfloat
 cargo build -p kernel --target x86_64-unknown-none
 ```
 
-There is no CI yet; these are run locally. `cargo clippy --workspace
---all-targets -- -D warnings` is clean, and release builds can be checked
-for reproducibility with `kernel/check-reproducible.sh` (see
-[Build](build.md#reproducible-builds)).
+`cargo clippy --workspace --all-targets -- -D warnings` is clean, and
+release builds can be checked for reproducibility with
+`kernel/check-reproducible.sh` (see [Build](build.md#reproducible-builds)).
+
+## CI
+
+[`.github/workflows/ci.yml`](../../.github/workflows/ci.yml) runs on every
+push and pull request, on GitHub's macOS 26 runner (Apple silicon), with
+the pinned Rust (D135). It has two jobs:
+
+| Job | What it runs |
+|---|---|
+| Lint, build and test | `cargo fmt --check`; clippy with warnings as errors, for the workspace and for the kernel's main feature sets on both machines and the loader; both builds; `cargo test --workspace --no-fail-fast`, every QEMU boot and the Secure Boot test included, two tests at a time |
+| Reproducible build | `kernel/check-reproducible.sh`: the commit built twice in different folders, the four shipped files compared |
+
+Each run's page shows a table of results per test file, made from `cargo
+test`'s own output by
+[`.github/scripts/test-summary.sh`](../../.github/scripts/test-summary.sh),
+and the names of failed tests. The serial output of failed boots
+(`target/failed-boots/`) is attached as `failed-boots`. Failed tests are
+not retried: a timing test that fails under load is reported as failed.

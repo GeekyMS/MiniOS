@@ -1018,3 +1018,20 @@ the Pi kernel, its raw image, the PC kernel and the PC loader.
    passed when run alone: the Pi attack suite ran out of time during the
    printing flood, and on the PC one thread waited 91 ms in the fairness
    check.
+
+## B10a — the README's recording and CI (D135, D136)
+
+1. `kernel/record-boot.py` boots the release PC and saves QEMU's screen
+   ten times a second while typing four commands: about 150 pictures over
+   20 seconds. The first GIF came out at 640 by 480: before the firmware
+   sets up the screen, QEMU shows a smaller placeholder ("Guest has not
+   initialized the display"), and ffmpeg shrinks every picture to the
+   first one's size. Only pictures at the kernel's size (1280 by 800) are
+   now kept, cropped to the top 38 rows. With 16 colors the GIF is 28 KB.
+2. The CI workflow was checked locally as far as possible: the YAML
+   parses; every clippy run it makes is clean; the summary script, given
+   the last full test log, gives the same totals (307 passed, 2 failed)
+   and names the two failures; the reproducibility script works from a
+   shallow clone, as GitHub's checkout is. It has not run on GitHub yet.
+3. zsh does not split `--features $f` into two words where bash does; the
+   workflow writes `--features=$f`, which works in both.

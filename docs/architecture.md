@@ -210,8 +210,8 @@ machine builds.
 
 ## Engineering rules
 
-These are enforced by tests or by the compiler where possible. There is
-no CI: the tests are run locally before each commit.
+These are enforced by tests or by the compiler where possible, and GitHub
+Actions runs the tests on every push (D135).
 
 | Rule | Enforced by |
 |---|---|

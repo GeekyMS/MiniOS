@@ -1218,3 +1218,25 @@ deleting the course material (moved to `docs/history/` instead).
 (would skip most security tests); automatic retries; `cargo-nextest` and
 community actions (outside code); reproducible inputs only (not what
 reproducible means).
+
+## D136. The README's opening: badge, boot recording, diagram, highlights (Raza)
+Straight after the introduction, the README gets four things; the rest
+stays as it is.
+- **CI badge:** CI is built first (D135), then the badge is added, so it
+  shows a real result from the start.
+- **Boot recording:** a GIF of the PC's own screen, booting into the shell
+  and running a few commands. Made by a script: QEMU saves pictures of its
+  screen and receives the typing, `ffmpeg` (already installed) turns the
+  pictures into a GIF. Repeatable, no screen-recording permission, no new
+  tools. Kept in `docs/media/`.
+- **Architecture diagram:** Mermaid, drawn by GitHub from text in the
+  README: programs, tickets, the kernel, the hardware with the IOMMU in
+  front of the disk.
+- **Highlights:** four, each backed by tests or SECURITY.md: every defense
+  attacked by a named test; programs get only their tickets and the file
+  system runs outside the kernel; `unsafe` counted and capped; the PC's
+  IOMMU, Secure Boot and reproducible builds.
+*Rejected:* a badge before CI exists (shows no status); a terminal
+animation of the Pi (looks like a terminal, not a computer starting);
+asciinema and agg (two new tools); a hand-drawn SVG diagram (goes out of
+date silently).

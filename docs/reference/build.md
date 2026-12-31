@@ -155,3 +155,20 @@ partition, such a machine runs with its disk off.
 
 A 1 MB FAT32 image built at compile time and embedded in the kernel
 (D83). Disk 0 (`mem:` in the shell).
+
+## The README's recording
+
+[`docs/media/boot.gif`](../media/boot.gif) is made by
+[`kernel/record-boot.py`](../../kernel/record-boot.py) (D136):
+
+```bash
+python3 kernel/record-boot.py <new folder>
+cp <new folder>/boot.gif docs/media/boot.gif
+```
+
+It builds the release PC kernel and loader, boots them in QEMU with no
+window, types `help`, `ls card:`, `cat card:DOCS/NOTE.TXT` and `ps` on the
+PC's keyboard through QEMU's monitor, and saves a picture of the screen
+ten times a second. `ffmpeg` turns the pictures into a GIF that keeps
+their real timing, cropped to the 38 rows the session uses. Needs QEMU,
+`ffmpeg` and Python's standard library; nothing is deleted.

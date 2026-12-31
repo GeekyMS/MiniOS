@@ -1,5 +1,7 @@
 # MiniOS
 
+[![CI](https://github.com/GeekyMS/MiniOS/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/GeekyMS/MiniOS/actions/workflows/ci.yml)
+
 MiniOS is a small operating system kernel written from scratch in Rust,
 with security as its organizing principle. It runs on the Raspberry Pi 3
 (AArch64) and on x86-64 PCs, so far only in QEMU.
@@ -11,6 +13,61 @@ by the kernel. On the PC, devices are confined by the IOMMU and the
 firmware boots only a loader signed with MiniOS's key. Every defense is
 listed in [SECURITY.md](SECURITY.md) with the test that attacks it, and a
 test checks that list.
+
+![The PC booting MiniOS in QEMU and running help, ls, cat and ps in its shell](docs/media/boot.gif)
+
+*The PC booting into the shell, typed on at its own keyboard. Recorded from
+QEMU's screen by [`kernel/record-boot.py`](kernel/record-boot.py).*
+
+## How it fits together
+
+```mermaid
+flowchart TB
+    subgraph user["Programs: user mode, each in its own randomized address space"]
+        shell["shell"]
+        cmds["ls, cat, ps"]
+        fs["fs: reads the disk's FAT32"]
+    end
+    subgraph kernel["Kernel"]
+        tickets["Tickets: what each program may do"]
+        core["Scheduler core (minios-core): no unsafe, no std"]
+        mem["Memory and page tables"]
+        msg["Messages between programs"]
+        drivers["Drivers: disk, keyboard, screen, timer"]
+    end
+    subgraph hw["Hardware: Raspberry Pi 3, or a UEFI PC"]
+        iommu["IOMMU (PC)"]
+        disk["SD card or SATA disk"]
+    end
+    shell -- "requests, checked against tickets" --> tickets
+    cmds --> tickets
+    fs --> tickets
+    tickets --> msg
+    tickets --> mem
+    core --- mem
+    drivers --> iommu --> disk
+```
+
+Programs can do only what their tickets allow. The file system is a
+program, so a malicious disk can break only that program. On the PC, the
+IOMMU lets the disk reach two pages of memory and nothing else. More in
+[Architecture](docs/architecture.md).
+
+## Highlights
+
+- **Every defense is attacked by a test.** [SECURITY.md](SECURITY.md) lists
+  each attack with its defense and the tests that try it, and a test checks
+  that every test named there exists.
+- **Programs get only what they are handed.** Access is by tickets
+  (capabilities), and disks are read by an ordinary program outside the
+  kernel, so a hostile disk or program is contained.
+- **Very little `unsafe`.** The scheduler core forbids it and uses no
+  standard library and no outside code. In the kernel it is allowed only in
+  the hardware modules, counted per file, and a test fails if a count
+  grows.
+- **A hardened PC.** The IOMMU confines the disk to two pages; UEFI Secure
+  Boot starts only a loader signed with MiniOS's key; release builds are
+  byte-for-byte reproducible, checked by CI.
 
 ## Status
 
@@ -34,9 +91,7 @@ learning project, not a usable general-purpose system.
 On macOS, with Rust and Homebrew:
 
 ```bash
-brew install qemu
-rustup target add aarch64-unknown-none-softfloat x86_64-unknown-none x86_64-unknown-uefi
-rustup component add llvm-tools
+brew install qemu   # Rust itself: the version in rust-toolchain.toml, installed by rustup
 
 cargo kernel        # boot the Pi 3 in QEMU, into the shell
 cargo pc            # boot the PC in QEMU, through the UEFI loader
@@ -73,6 +128,7 @@ troubleshooting.
 | [`minios-host/`](minios-host/) | The scheduler running as a macOS program, and every QEMU boot test |
 | [`user/`](user/) | Programs that run on MiniOS: the runtime, file system, shell, commands and hostile test programs |
 | [`docs/`](docs/) | Documentation |
+| [`.github/`](.github/) | CI: the workflow and its test summary script |
 
 ## Origin
 
