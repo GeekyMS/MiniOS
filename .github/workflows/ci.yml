@@ -23,9 +23,10 @@ jobs:
     timeout-minutes: 90
     env:
       CARGO_TERM_COLOR: never
-      # WHY: the boot tests time things; fewer at once keeps them from
-      # starving each other on a small runner. No retries (D135).
-      RUST_TEST_THREADS: "2"
+      # WHY: the boot tests time things; one at a time keeps them from
+      # starving each other on a small runner (two at a time failed a
+      # fairness check). No retries (D135).
+      RUST_TEST_THREADS: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

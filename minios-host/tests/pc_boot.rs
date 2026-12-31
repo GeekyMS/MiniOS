@@ -420,6 +420,23 @@ impl Qemu {
         self.wait_for_output_after(0, text);
     }
 
+    /// Waits until the output holds one of `texts`.
+    fn wait_for_any(&self, texts: &[&str]) {
+        let start = Instant::now();
+        loop {
+            let output = self.output();
+            if texts.iter().any(|t| output.contains(t)) {
+                return;
+            }
+            assert!(start.elapsed() < TIMEOUT, "none of {texts:?} in {output:?}");
+            assert!(
+                self.child_running(),
+                "QEMU ended without any of {texts:?}: {output:?}"
+            );
+            thread::sleep(Duration::from_millis(50));
+        }
+    }
+
     /// Waits for `text` past byte `from` of the output. Returns where it
     /// starts.
     fn wait_for_output_after(&self, from: usize, text: &str) -> usize {
@@ -1373,7 +1390,9 @@ fn secure_boot_starts_only_a_loader_signed_with_the_enrolled_key() {
         ("strangers", strangers),
     ] {
         let q = Qemu::boot(&pc.secure_with(name, &loader));
-        q.wait_for_output("rejected probably by Secure Boot");
+        // WHY: firmware versions word the refusal differently: QEMU 11.2's
+        // edk2 says the first, 11.1's only the second.
+        q.wait_for_any(&["rejected probably by Secure Boot", "): Access Denied"]);
         let output = q.output();
         assert!(!output.contains("MiniOS loader"), "{name}: {output}");
         assert!(!output.contains("HACKED"), "{name}: {output}");

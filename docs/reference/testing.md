@@ -130,7 +130,7 @@ the pinned Rust (D135). It has two jobs:
 
 | Job | What it runs |
 |---|---|
-| Lint, build and test | `cargo fmt --check`; clippy with warnings as errors, for the workspace and for the kernel's main feature sets on both machines and the loader; both builds; `cargo test --workspace --no-fail-fast`, every QEMU boot and the Secure Boot test included, two tests at a time |
+| Lint, build and test | `cargo fmt --check`; clippy with warnings as errors, for the workspace and for the kernel's main feature sets on both machines and the loader; both builds; `cargo test --workspace --no-fail-fast`, every QEMU boot and the Secure Boot test included, one test at a time |
 | Reproducible build | `kernel/check-reproducible.sh`: the commit built twice in different folders, the four shipped files compared |
 
 Each run's page shows a table of results per test file, made from `cargo

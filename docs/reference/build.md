@@ -40,8 +40,8 @@ compares the SHA-256 sums. Three things make it work:
 | The loader's build date and its link to a separate debug file | [`loader/build.rs`](../../loader/build.rs) passes `/DEBUG:NONE` and `/Brepro` to the linker, in release builds only |
 
 Development builds are not reproducible and keep all their debug
-information. Checked on macOS only; the same toolchain on Linux has not
-been compared.
+information. Checked on macOS only, where GitHub's CI runner and the
+development Mac build the same SHA-256 sums; Linux has not been compared.
 
 ## Workspaces
 

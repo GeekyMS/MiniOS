@@ -225,7 +225,9 @@ fn killing_a_running_worker_reports_sigkill_and_reaps_it() {
 #[test]
 fn suspended_worker_is_stopped_and_resumes_to_finish() {
     let (mut d, exec) = driver(Box::new(FifoScheduler::new()));
-    let a = d.spawn_worker("a", 0, 80).unwrap();
+    // WHY: long enough to be still running after four steps on a slow,
+    // busy machine; with 80 ms, CI's runner finished it first.
+    let a = d.spawn_worker("a", 0, 400).unwrap();
     let pids = exec.pids();
     for _ in 0..4 {
         d.step().unwrap();

@@ -1035,3 +1035,15 @@ the Pi kernel, its raw image, the PC kernel and the PC loader.
    shallow clone, as GitHub's checkout is. It has not run on GitHub yet.
 3. zsh does not split `--features $f` into two words where bash does; the
    workflow writes `--features=$f`, which works in both.
+4. The first run on GitHub (macOS 26, Apple silicon): formatting, clippy
+   and both builds passed. The reproducible-build job passed, and its four
+   SHA-256 sums are the same as the development Mac's: two machines agree.
+   Three tests failed, none of them a broken defense:
+   - Secure Boot: Homebrew gave the runner QEMU 11.1.4, not 11.2.0. Its
+     firmware refused all three bad loaders, but says "Access Denied"
+     instead of "rejected probably by Secure Boot". The test now accepts
+     either; it still checks that MiniOS never starts.
+   - PC thread fairness: one thread waited 157 ms with two tests running
+     at once. CI now runs one test at a time.
+   - The Mac's suspend test: its 80 ms worker finished before four 5 ms
+     steps had passed, so it could not be paused. It now works for 400 ms.
