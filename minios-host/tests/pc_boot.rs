@@ -842,16 +842,25 @@ fn pc_interrupts_leave_every_register_intact() {
     assert_eq!(q.exit_code(), 0, "{}", q.kernel_output());
 }
 
+/// The PC's clock, set from its timer, keeps real time: on the host's
+/// clock, as the thread checks' instruction clock does not follow it.
 #[test]
-fn pc_threads_share_the_processor_and_keep_out_of_each_others_way() {
+fn a_pc_keeps_real_time() {
     let pc = Pc::build("threads", &["--features", "test-threads"]);
-    let mut q = Qemu::boot(&pc);
-    // The kernel keeps time.
+    let q = Qemu::boot(&pc);
     q.wait_for_output("up 1 s");
     let start = Instant::now();
     q.wait_for_output("up 4 s");
     let took = start.elapsed().as_secs_f64();
     assert!((2.5..3.5).contains(&took), "3 s took {took} s");
+}
+
+#[test]
+fn pc_threads_share_the_processor_and_keep_out_of_each_others_way() {
+    let pc = Pc::build("threads", &["--features", "test-threads"]);
+    // WHY: the time limits measure the scheduler, so QEMU's clock moves
+    // with the instructions run, 2 ns each, not with the host's (D137).
+    let mut q = Qemu::boot_with(&pc, "max", &["-icount".into(), "shift=1,sleep=off".into()]);
     assert_eq!(q.exit_code(), 0, "{}", q.kernel_output());
     assert_eq!(
         q.output().matches("ok  ").count(),

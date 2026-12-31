@@ -1047,3 +1047,22 @@ the Pi kernel, its raw image, the PC kernel and the PC loader.
      at once. CI now runs one test at a time.
    - The Mac's suspend test: its 80 ms worker finished before four 5 ms
      steps had passed, so it could not be paused. It now works for 400 ms.
+5. The second run: the three fixed tests passed (308 passed, 1 failed).
+   The Pi's thread checks failed even alone: a wait of 131 ms (limit
+   120) and a sleep that ran long. QEMU ties the Pi's clock to the host's,
+   so a small shared runner pausing QEMU shows up as late threads.
+
+## B10a — thread timing on the instruction clock (D137)
+
+1. With `-icount shift=0,sleep=off` (1 ns per instruction) the Pi's thread
+   checks pass with a longest wait of 60 ms, shares of [309, 300, 300] ms
+   and the honest and cheating threads at 460 and 468 ms: the same numbers
+   on three runs, and again with eight processor-hogging loops running on
+   the Mac, where the run took 15 s instead of 8. Under load before, the
+   same check had measured 91 ms (Mac) and 131 ms (CI).
+2. The PC took 25 s at 1 ns per instruction, mostly its firmware; at 2 ns
+   (`shift=1`) 15 s, the Pi 4 s, with the same results (PC shares vary by
+   a few ms, waits 59 to 60 ms). `shift=1` is used for both.
+3. The check that 3 s of the kernel's clock take 2.5 to 3.5 s of real time
+   cannot work on the instruction clock; it is now its own test on each
+   machine, on QEMU's normal clock.

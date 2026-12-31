@@ -1240,3 +1240,15 @@ stays as it is.
 animation of the Pi (looks like a terminal, not a computer starting);
 asciinema and agg (two new tools); a hand-drawn SVG diagram (goes out of
 date silently).
+
+## D137. Thread timing tests run on QEMU's instruction clock (Raza)
+The two thread-timing tests (Pi and PC) boot QEMU with `-icount`: the
+machine's time moves with the instructions it runs, not with the host's
+clock. Their limits (longest wait, fair shares, sleep length) then measure
+MiniOS's scheduler alone, the same on every machine, instead of how often
+a busy host pauses QEMU. The limits stay as they are. Any check against
+the host's real clock is reconsidered, as the instruction clock does not
+follow it; if this gets complicated, the agent stops and asks.
+*Rejected:* skipping the timing tests in CI (CI would not check
+fairness); a larger paid runner; looser limits (weaker tests); retries
+(D135).

@@ -623,15 +623,29 @@ fn kernel_memory_is_wiped_refused_and_big_enough() {
 #[test]
 fn threads_share_the_processor_and_keep_out_of_each_others_way() {
     let k = Kernel::build("threads", &["--features", "test-threads"]);
-    let mut q = Qemu::boot("raspi3b", &k.image);
-    // The kernel keeps time.
+    let mut q = Qemu::boot_with("raspi3b", &k.image, &instruction_clock());
+    assert_eq!(q.exit_code(), 0, "{}", q.output());
+    assert_eq!(q.output().matches("ok  ").count(), 9, "{}", q.output());
+}
+
+/// The thread checks' time limits measure the scheduler, so QEMU's clock
+/// moves with the instructions run (D137): a host that pauses QEMU makes
+/// the run slower, not the threads late. Each instruction counts 2 ns.
+fn instruction_clock() -> [String; 2] {
+    ["-icount".into(), "shift=1,sleep=off".into()]
+}
+
+/// The kernel's clock, set from the hardware timer, keeps real time. On the
+/// host's clock, as `instruction_clock` does not follow it.
+#[test]
+fn the_kernel_keeps_real_time() {
+    let k = Kernel::build("threads", &["--features", "test-threads"]);
+    let q = Qemu::boot("raspi3b", &k.image);
     q.wait_for_output("up 1 s");
     let start = Instant::now();
     q.wait_for_output("up 4 s");
     let took = start.elapsed().as_secs_f64();
     assert!((2.5..3.5).contains(&took), "3 s took {took} s");
-    assert_eq!(q.exit_code(), 0, "{}", q.output());
-    assert_eq!(q.output().matches("ok  ").count(), 9, "{}", q.output());
 }
 
 #[test]

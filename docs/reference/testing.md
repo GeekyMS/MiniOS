@@ -92,15 +92,29 @@ Defenses are also checked by breaking them on purpose and confirming a
 test fails. Those experiments are recorded in
 [EXPERIMENTS.md](../../EXPERIMENTS.md), not kept in the code.
 
+## Timing tests and QEMU's clock
+
+The thread checks on both machines
+(`threads_share_the_processor_and_keep_out_of_each_others_way` and its PC
+twin) have time limits: the longest wait for the processor, fair shares,
+sleep length. QEMU normally ties the machine's clock to the host's, so a
+busy host that pauses QEMU makes threads look late. These two tests run
+QEMU with `-icount shift=1,sleep=off` (D137): the clock moves 2 ns per
+instruction run, so the numbers measure MiniOS's scheduler alone and come
+out the same on any machine, under any load. That the clock keeps real
+time is checked apart, on the host's clock, by `the_kernel_keeps_real_time`
+and `a_pc_keeps_real_time`.
+
 ## Known timing flakes
 
-Two checks depend on how fast QEMU runs, and have failed only when the
-whole workspace's tests ran at once. Both passed when rerun alone.
+These checks depend on how fast QEMU runs, and have failed only when the
+whole workspace's tests ran at once. All passed when rerun alone.
 
 | Check | In test | Why |
 |---|---|---|
 | "a program that prints too much is slowed down, and others still print" | `hostile_programs_are_ended_on_a_pc_and_the_kernel_carries_on` | Compares two programs' times; load on the Mac skews them |
 | `ls card:` answering in time | `ctrl_c_stops_a_command_and_commands_cannot_reach_the_keyboard` | The file system's 5 s answer limit |
+| The Pi's attack suite finishing in time | `hostile_programs_are_ended_and_the_kernel_carries_on` | The printing flood is paced in real time, and a loaded Mac runs QEMU slower |
 
 ## Checks after running tests
 
