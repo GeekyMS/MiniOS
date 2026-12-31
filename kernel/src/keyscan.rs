@@ -2,7 +2,8 @@
 //! the test, and says when it appears and when it is gone. Typed keys may
 //! be a password, so once the shell has dropped a line, no copy may be left
 //! anywhere: not in the input buffer, a kernel stack, the heap or the
-//! shell's own memory.
+//! shell's own memory. On a PC it also says when an input line floods
+//! (D132).
 use crate::arch::memory;
 use crate::console::println;
 use crate::threads;
@@ -21,7 +22,16 @@ pub fn start() {
 fn scan(_: usize) {
     // What the last pass found; nothing before the first.
     let mut was: Option<Option<&str>> = None;
+    #[cfg(target_arch = "x86_64")]
+    let mut floods = 0;
     loop {
+        // An input line switched to polling for a flood (D132): said here,
+        // as the interrupt handler itself must not print.
+        #[cfg(target_arch = "x86_64")]
+        if crate::interrupts::floods() != floods {
+            floods = crate::interrupts::floods();
+            println!("input: {floods} flood(s) so far, each polled until quiet");
+        }
         // The last 8 bytes seen, as a number.
         let mut window = 0u64;
         let found = memory::find_in_memory(&mut |byte| {

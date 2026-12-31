@@ -927,3 +927,56 @@ an up-to-date `ARCHITECTURE.md` (F9).
 7. The Rust toolchain on this Mac moved to 1.98, whose clippy now flags
    older code (collapsible `if`s in the core, two test helpers). None of
    it comes from these fixes. It goes with the pinned toolchain, later.
+
+## B9c — the PC's disk, IOMMU and Secure Boot
+
+1. The GPT disk booted on the first try once its boot partition was big
+   enough: the firmware reads FAT32 only with at least 65,525 clusters, so
+   the boot partition is 34 MB (sparse in the image file).
+2. The IOMMU worked on the first boot: one unit on, the disk read through
+   it, and MiniOS's partition found (2,048 blocks from block 71,680).
+   Serial input kept working through the interrupt filter.
+3. The real disk, told to put a block in a kernel frame, was refused: the
+   IOMMU recorded a fault from 00:1f.2 (the disk controller) at that
+   frame, the frame was unchanged, and the disk read normally afterwards.
+4. QEMU's teaching device ("edu"), switched back on as a hostile device
+   would be: its write into a kernel frame and its read of it were both
+   refused and recorded, and the secret in the frame was unchanged.
+5. Faked interrupts showed two places where QEMU's IOMMU differs from real
+   ones (its own trace says so):
+   - An old-format interrupt written by the device went straight through
+     with the filter on. Real IOMMUs refuse those once told to, as MiniOS
+     tells them. The first fake carried vector 0, which the processor
+     drops, so it did no harm; one with a real vector would have reached
+     the kernel in QEMU.
+   - A plain write naming the keyboard's filter entry was delivered as the
+     keyboard's interrupt: QEMU does not know who sent a plain write, so
+     it skips the sender check. Sent as the device's own interrupt message,
+     which carries its sender, the same fake was refused (reason 0x26,
+     wrong sender). The test uses that.
+   Both are recorded as gaps that need real hardware.
+6. A flood of 32 KB on the serial line was detected (64 interrupts in one
+   tick) and polled; typing worked straight after. With 200 KB the test
+   took two minutes, as QEMU takes bytes only as fast as they are read.
+   Two tests had the same build folder (`flood`) with different settings
+   and were rebuilding over each other; the new one has its own.
+7. Secure Boot: Homebrew's QEMU has no empty settings file for its Secure
+   Boot firmware. Given a blank one, the firmware writes half of it and
+   then stops on its own check (`VariableStore->Size ==
+   VariableStoreLength`); a store laid out by hand from the firmware's
+   source works. With the test key enrolled, the signed loader boots to
+   the shell, with the IOMMU and the disk. The loader with the kernel's
+   own "hello from MiniOS" changed inside it, the unsigned loader and one
+   signed with another key are each refused: "Access Denied -- rejected
+   probably by Secure Boot".
+8. Under the Secure Boot firmware the kernel has 5 MB of its own memory
+   instead of 23 MB: that firmware keeps more of the first 32 MB. The
+   shell ran; the attack suite was not run that way.
+9. Five more `unsafe` uses, each counted by the test that guards them: a
+   read-only view of the firmware's tables, two 32-bit port instructions
+   for PCI, and two for writing the IOMMU's tables out of the caches.
+10. In the full run of every test at once, two timing checks failed under
+    load and passed when run alone: the PC's printing check (as in the
+    audit), and on the Pi, `ls card:` in the Ctrl-C test ("that disk's
+    file system did not answer in time"). Both are about how busy the Mac
+    is, not about B9c's code; the Pi one is new to this list.

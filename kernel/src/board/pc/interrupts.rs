@@ -2,7 +2,7 @@
 //! timer) and the one for devices (I/O APIC: the serial port and the
 //! keyboard). The two old
 //! chips (8259) are moved out of the way and switched off.
-use core::sync::atomic::{AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use super::mmio::Register;
 use super::port;
@@ -41,6 +41,94 @@ pub struct Pending {
     pub serial: bool,
     pub keyboard: bool,
     pub unknown: bool,
+}
+
+/// The two lines the IOMMU's filter lets through (D132).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Line {
+    Serial,
+    Keyboard,
+}
+
+impl Line {
+    fn number(self) -> u32 {
+        match self {
+            Line::Serial => SERIAL_LINE,
+            Line::Keyboard => KEYBOARD_LINE,
+        }
+    }
+
+    pub fn vector(self) -> u8 {
+        match self {
+            Line::Serial => SERIAL as u8,
+            Line::Keyboard => KEYBOARD as u8,
+        }
+    }
+
+    /// Its entry in the IOMMU's filter.
+    pub fn filter_entry(self) -> u16 {
+        match self {
+            Line::Serial => 0,
+            Line::Keyboard => 1,
+        }
+    }
+}
+
+/// Whether the lines go through the IOMMU's filter, and so are written in
+/// its format.
+static FILTERED: AtomicBool = AtomicBool::new(false);
+
+/// The device controller's own number, by which the IOMMU knows it.
+pub fn device_controller_id() -> u8 {
+    ((device_register(0) >> 24) & 0xf) as u8
+}
+
+/// The processor's number, where interrupts are sent.
+pub fn processor_id() -> u8 {
+    (LOCAL_ID.read() >> 24) as u8
+}
+
+/// Writes a line's entry, on or off, in the format in force.
+fn set_line(line: Line, on: bool) {
+    let (low, high) = if FILTERED.load(Ordering::Relaxed) {
+        let entry = crate::vtd_format::io_apic_line(line.filter_entry(), line.vector(), !on);
+        (entry as u32, (entry >> 32) as u32)
+    } else {
+        let masked = if on { 0 } else { MASKED };
+        (
+            u32::from(line.vector()) | masked,
+            u32::from(processor_id()) << 24,
+        )
+    };
+    let n = line.number();
+    // Off first, so that no half-written entry is ever live.
+    set_device_register(0x10 + 2 * n, MASKED);
+    set_device_register(0x11 + 2 * n, high);
+    set_device_register(0x10 + 2 * n, low);
+}
+
+/// Switches both lines to the IOMMU filter's format (D132). Called once
+/// the filter has their entries.
+pub fn use_filter() {
+    FILTERED.store(true, Ordering::Relaxed);
+    for line in [Line::Serial, Line::Keyboard] {
+        set_line(line, !LINE_HELD[line as usize].load(Ordering::Relaxed));
+    }
+}
+
+/// Lines switched off for a flood (D132).
+static LINE_HELD: [AtomicBool; 2] = [AtomicBool::new(false), AtomicBool::new(false)];
+
+/// Switches a line off: its device is polled instead.
+pub fn hold_line(line: Line) {
+    LINE_HELD[line as usize].store(true, Ordering::Relaxed);
+    set_line(line, false);
+}
+
+/// Switches a line back on.
+pub fn release_line(line: Line) {
+    LINE_HELD[line as usize].store(false, Ordering::Relaxed);
+    set_line(line, true);
 }
 
 /// The vector of the interrupt being handled.
@@ -83,10 +171,8 @@ pub fn init() {
         set_device_register(0x10 + 2 * line, MASKED);
         set_device_register(0x11 + 2 * line, 0);
     }
-    let me = LOCAL_ID.read() >> 24;
-    for (line, vector) in [(SERIAL_LINE, SERIAL), (KEYBOARD_LINE, KEYBOARD)] {
-        set_device_register(0x11 + 2 * line, me << 24);
-        set_device_register(0x10 + 2 * line, vector as u32);
+    for line in [Line::Serial, Line::Keyboard] {
+        set_line(line, true);
     }
 }
 

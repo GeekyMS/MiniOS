@@ -38,11 +38,19 @@ fn firmware() -> PathBuf {
     path
 }
 
-/// A kernel and its loader, ready to boot: a folder that QEMU shows the
-/// firmware as a disk.
+/// A kernel and its loader, ready to boot: the PC's disk image (D126), the
+/// loader in its boot partition and the demo files in MiniOS's.
 struct Pc {
     disk: PathBuf,
+    /// The loader as built, unsigned.
+    loader: PathBuf,
+    /// Boot with Secure Boot on, with this machine's test key enrolled.
+    secure: bool,
 }
+
+/// QEMU's Intel IOMMU with its interrupt filter (D127). Every PC test has
+/// one unless it says otherwise: without it the disk stays off (D114).
+const IOMMU: &str = "intel-iommu,intremap=on,eim=off";
 
 impl Pc {
     fn build(name: &str, args: &[&str]) -> Self {
@@ -72,18 +80,155 @@ impl Pc {
             loader.arg("--release");
         }
         run(&mut loader);
-        let disk = dir.join("disk");
-        fs::create_dir_all(disk.join("EFI/BOOT")).unwrap();
-        fs::copy(
-            dir.join("loader")
-                .join(LOADER_TARGET)
-                .join(profile)
-                .join("loader.efi"),
-            disk.join("EFI/BOOT/BOOTX64.EFI"),
-        )
-        .unwrap();
-        Self { disk }
+        let loader = dir
+            .join("loader")
+            .join(LOADER_TARGET)
+            .join(profile)
+            .join("loader.efi");
+        let disk = dir.join("disk.img");
+        write_disk(&disk, &fs::read(&loader).unwrap());
+        Self {
+            disk,
+            loader,
+            secure: false,
+        }
     }
+
+    /// The same PC, with `loader` (changed or signed) in place of its own,
+    /// booted under Secure Boot.
+    fn secure_with(&self, name: &str, loader: &[u8]) -> Self {
+        let disk = self.disk.with_file_name(format!("{name}.img"));
+        write_disk(&disk, loader);
+        Self {
+            disk,
+            loader: self.loader.clone(),
+            secure: true,
+        }
+    }
+}
+
+fn write_disk(disk: &Path, loader: &[u8]) {
+    minios_fat::make::pc_disk(
+        disk,
+        &[("EFI/BOOT/BOOTX64.EFI", loader)],
+        minios_fat::make::PC_DATA_FILES,
+    )
+    .unwrap();
+}
+
+/// Secure Boot for the tests (D116, D128): this machine's own test key,
+/// made on first use and kept in `target/`, which git leaves out, and the
+/// firmware's settings with that key enrolled. Signing uses `osslsigncode`
+/// and enrolling `virt-fw-vars`, set up by `kernel/secure-boot-tools.sh`.
+struct SecureBoot {
+    dir: PathBuf,
+    vars: PathBuf,
+}
+
+/// Owner of the enrolled keys: MiniOS's partition type, reused.
+const KEY_OWNER: &str = "4acdf21c-d4f6-46ef-b3e0-bae462a666ad";
+
+fn secure_boot() -> &'static SecureBoot {
+    static ONCE: OnceLock<SecureBoot> = OnceLock::new();
+    ONCE.get_or_init(|| {
+        let dir = root().join("target/secure-boot");
+        fs::create_dir_all(&dir).unwrap();
+        let enroll = root().join("target/secure-boot-tools/bin/virt-fw-vars");
+        assert!(
+            enroll.exists(),
+            "no virt-fw-vars: run kernel/secure-boot-tools.sh first (D128)"
+        );
+        // The enrolled key, and a stranger's that is not.
+        for name in ["test", "stranger"] {
+            if !dir.join(format!("{name}.key")).exists() {
+                run(Command::new("openssl")
+                    .current_dir(&dir)
+                    .args(["req", "-quiet", "-x509", "-newkey", "rsa:2048", "-nodes"])
+                    .args(["-sha256", "-days", "3650", "-subj"])
+                    .arg(format!("/CN=MiniOS {name} key, this machine only/"))
+                    .args([
+                        "-keyout",
+                        &format!("{name}.key"),
+                        "-out",
+                        &format!("{name}.crt"),
+                    ]));
+            }
+        }
+        let empty = dir.join("empty-vars.fd");
+        fs::write(&empty, empty_firmware_settings()).unwrap();
+        let vars = dir.join("enrolled-vars.fd");
+        let certificate = dir.join("test.crt");
+        run(Command::new(&enroll)
+            .arg("-i")
+            .arg(&empty)
+            .arg("-o")
+            .arg(&vars)
+            .args(["--set-pk", KEY_OWNER])
+            .arg(&certificate)
+            .args(["--add-kek", KEY_OWNER])
+            .arg(&certificate)
+            .args(["--add-db", KEY_OWNER])
+            .arg(&certificate)
+            .arg("--secure-boot"));
+        SecureBoot { dir, vars }
+    })
+}
+
+impl SecureBoot {
+    /// `loader`, signed with key `key` ("test" or "stranger").
+    fn sign(&self, loader: &Path, key: &str) -> Vec<u8> {
+        let out = self.dir.join(format!("{key}-{}.efi", std::process::id()));
+        let _ = fs::remove_file(&out);
+        run(Command::new("osslsigncode")
+            .arg("sign")
+            .arg("-certs")
+            .arg(self.dir.join(format!("{key}.crt")))
+            .arg("-key")
+            .arg(self.dir.join(format!("{key}.key")))
+            .arg("-in")
+            .arg(loader)
+            .arg("-out")
+            .arg(&out));
+        let signed = fs::read(&out).unwrap();
+        fs::remove_file(&out).unwrap();
+        signed
+    }
+}
+
+/// An empty settings store for QEMU's Secure Boot firmware, laid out as
+/// its source (OVMF) lays it out: its Homebrew build ships no template.
+/// The firmware fills in the rest on first boot.
+fn empty_firmware_settings() -> Vec<u8> {
+    const SIZE: usize = 0x84000;
+    let guid = |a: u32, b: u16, c: u16, d: u64| {
+        let mut g = a.to_le_bytes().to_vec();
+        g.extend(b.to_le_bytes());
+        g.extend(c.to_le_bytes());
+        g.extend(d.to_be_bytes());
+        g
+    };
+    let mut store = vec![0xff; SIZE];
+    // The volume's header, 0x48 bytes, with a checksum that sums to 0.
+    let mut header = vec![0; 0x48];
+    header[16..32].copy_from_slice(&guid(0xfff1_2b8d, 0x7696, 0x4c8b, 0xa985_2747_075b_4f50));
+    header[32..40].copy_from_slice(&(SIZE as u64).to_le_bytes());
+    header[40..44].copy_from_slice(b"_FVH");
+    header[44..48].copy_from_slice(&0x0004_0c36_u32.to_le_bytes());
+    header[48..50].copy_from_slice(&0x48_u16.to_le_bytes());
+    header[55] = 2;
+    header[56..60].copy_from_slice(&0x84_u32.to_le_bytes());
+    header[60..64].copy_from_slice(&0x1000_u32.to_le_bytes());
+    let sum = header.chunks(2).fold(0_u16, |s, w| {
+        s.wrapping_add(u16::from_le_bytes([w[0], w[1]]))
+    });
+    header[50..52].copy_from_slice(&sum.wrapping_neg().to_le_bytes());
+    store[..0x48].copy_from_slice(&header);
+    // An empty store of authenticated settings, up to 0x40000.
+    let mut settings = guid(0xaaf3_2c78, 0x947b, 0x439a, 0xa180_2e14_4ec3_7792);
+    settings.extend((0x40000_u32 - 0x48).to_le_bytes());
+    settings.extend([0x5a, 0xfe, 0, 0, 0, 0, 0, 0]);
+    store[0x48..0x48 + settings.len()].copy_from_slice(&settings);
+    store
 }
 
 /// A running QEMU PC. Killed when dropped, so a failed test leaves nothing.
@@ -107,6 +252,13 @@ impl Qemu {
     }
 
     fn boot_with(pc: &Pc, cpu: &str, extra: &[String]) -> Self {
+        let mut all = vec!["-device".to_string(), IOMMU.to_string()];
+        all.extend_from_slice(extra);
+        Self::boot_bare(pc, cpu, &all)
+    }
+
+    /// Without an IOMMU, unless `extra` adds one.
+    fn boot_bare(pc: &Pc, cpu: &str, extra: &[String]) -> Self {
         static NEXT: AtomicU32 = AtomicU32::new(0);
         let n = NEXT.fetch_add(1, Ordering::Relaxed);
         let serial = pc.disk.with_extension(format!("{n}.serial"));
@@ -114,8 +266,40 @@ impl Qemu {
         // Socket paths have a small length limit, so not in `target`.
         let socket = std::env::temp_dir().join(format!("minios-pc-{}-{n}", std::process::id()));
         let monitor = socket.with_extension("monitor");
+        // Secure Boot: the firmware's build with it, which needs SMM, and
+        // a copy of the enrolled settings that this QEMU may write.
+        let (machine, firmware_drives) = if pc.secure {
+            let vars = pc.disk.with_extension(format!("{n}.vars"));
+            fs::copy(&secure_boot().vars, &vars).unwrap();
+            let code = firmware().with_file_name("edk2-x86_64-secure-code.fd");
+            (
+                "q35,smm=on",
+                vec![
+                    "-global".to_string(),
+                    "driver=cfi.pflash01,property=secure,value=on".to_string(),
+                    "-drive".to_string(),
+                    format!(
+                        "if=pflash,format=raw,unit=0,readonly=on,file={}",
+                        code.display()
+                    ),
+                    "-drive".to_string(),
+                    format!("if=pflash,format=raw,unit=1,file={}", vars.display()),
+                ],
+            )
+        } else {
+            (
+                "q35",
+                vec![
+                    "-drive".to_string(),
+                    format!(
+                        "if=pflash,format=raw,readonly=on,file={}",
+                        firmware().display()
+                    ),
+                ],
+            )
+        };
         let child = Command::new("qemu-system-x86_64")
-            .args(["-M", "q35", "-cpu", cpu, "-m", "1G"])
+            .args(["-M", machine, "-cpu", cpu, "-m", "1G"])
             .args(["-display", "none", "-net", "none"])
             .arg("-monitor")
             .arg(format!("unix:{},server=on,wait=off", monitor.display()))
@@ -129,13 +313,11 @@ impl Qemu {
             ))
             .args(["-serial", "chardev:s"])
             .args(["-device", "isa-debug-exit,iobase=0xf4,iosize=4"])
+            .args(&firmware_drives)
             .arg("-drive")
-            .arg(format!(
-                "if=pflash,format=raw,readonly=on,file={}",
-                firmware().display()
-            ))
-            .arg("-drive")
-            .arg(format!("format=raw,file=fat:rw:{}", pc.disk.display()))
+            // WHY: changes go to a throw-away copy, so the same image can
+            // boot in several QEMUs at once.
+            .arg(format!("format=raw,snapshot=on,file={}", pc.disk.display()))
             .args(extra)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -457,7 +639,8 @@ fn the_pc_kernel_starts_through_uefi_into_the_shell() {
         "program hello ended: exited with code 0",
         "[launcher] the intruder I started was stopped, as it should be",
         "program launcher ended: exited with code 0",
-        "SD card: not used: this machine has no card reader",
+        "IOMMU: 1 unit(s) on, every device blocked but the disk; the firmware does not say it kept DMA protection on while it ran",
+        "disk: reading its data section (2048 blocks from block 71680)",
         "MiniOS shell. Type help to see the commands.",
     ] {
         assert!(output.contains(&format!("{line}\r\n")), "{line}\n{output}");
@@ -497,8 +680,20 @@ fn the_pc_kernel_starts_through_uefi_into_the_shell() {
     );
     let echo = q.command(&mut keyboard, "echo hello   there", "program echo ended");
     assert!(echo.contains("\r\n[echo] hello   there\r\n"), "{echo}");
-    let none = q.command(&mut keyboard, "ls card:", PROMPT);
-    assert!(none.contains("ls: no such disk here"), "{none}");
+    // The PC's own disk, read through the IOMMU (D126, D131).
+    let ls = q.command(&mut keyboard, "ls card:", "program ls ended");
+    for line in [
+        "[ls] DOCS/",
+        "[ls] SECRET/",
+        "[ls] README.TXT          23 bytes",
+    ] {
+        assert!(ls.contains(&format!("\r\n{line}\r\n")), "{line}\n{ls}");
+    }
+    let cat = q.command(&mut keyboard, "cat card:DOCS/NOTE.TXT", "program cat ended");
+    assert!(
+        cat.contains("\r\n[cat] this note lives on the PC's disk, in DOCS\r\n"),
+        "{cat}"
+    );
     let unknown = q.command(&mut keyboard, "rm mem:HELLO.TXT", PROMPT);
     assert!(unknown.contains("unknown command: rm"), "{unknown}");
     let ps = q.command(&mut keyboard, "ps", "program ps ended");
@@ -712,10 +907,18 @@ fn hostile_programs_are_ended_on_a_pc_and_the_kernel_carries_on() {
     let junk = pc.disk.with_extension("junk");
     fs::write(&junk, vec![0xaa; 1 << 20]).unwrap();
     let loader = format!("loader,file={},addr=0x2000000,force-raw=on", junk.display());
-    let mut q = Qemu::boot_with(&pc, "max", &["-device".into(), loader]);
+    // QEMU's teaching device, which copies memory on command, plays a
+    // hostile device against the IOMMU (D131); it may name any address.
+    let hostile = "edu,dma_mask=0xffffffff".to_string();
+    let mut q = Qemu::boot_with(
+        &pc,
+        "max",
+        &["-device".into(), loader, "-device".into(), hostile],
+    );
     assert_eq!(q.exit_code(), 0, "{}", q.kernel_output());
     let output = q.kernel_output();
-    assert_eq!(output.matches("ok  ").count(), 21, "{output}");
+    assert_eq!(output.matches("ok  ").count(), 29, "{output}");
+    assert!(!output.contains("FAIL"), "{output}");
     assert!(
         output.contains("ok   nothing of a program is left on the door stack"),
         "{output}"
@@ -729,7 +932,7 @@ fn hostile_programs_are_ended_on_a_pc_and_the_kernel_carries_on() {
         "program librarian ended: exited with code 0",
         "starting a fresh read_kernel",
         "read_kernel ended 3 times within a minute: not starting it again",
-        "ok   a PC has no card to read",
+        "ok   the PC disk's MiniOS partition is found, through the IOMMU",
         "ok   a program's tables hold nothing of the kernel but the door",
     ] {
         assert!(output.contains(&format!("\r\n{line}\r\n")), "{line}");
@@ -891,13 +1094,43 @@ fn hostile_programs_are_ended_on_a_pc_and_the_kernel_carries_on() {
     assert!(!output.contains('\x1b'));
 }
 
+/// A flood of input on the serial line (D132): the line is switched to
+/// polling instead of interrupting without end, the kernel carries on, and
+/// once the flood is over, typing works as before. Backspaces on an empty
+/// line make the shell do nothing, so the flood tests the kernel alone.
+#[test]
+fn a_flood_of_input_is_polled_and_the_pc_carries_on() {
+    let pc = Pc::build("flood-polled", &["--features", "test-shell"]);
+    let q = Qemu::boot(&pc);
+    q.wait_for_output(PROMPT);
+    let mut keyboard = q.keyboard();
+    let before = q.output().len();
+    let mut flood = keyboard.try_clone().unwrap();
+    let sender = thread::spawn(move || flood.write_all(&[0x08; 32 << 10]));
+    q.wait_for_output_after(before, "flood(s) so far, each polled until quiet");
+    sender.join().unwrap().unwrap();
+    let echo = q.command(&mut keyboard, "echo still here", "program echo ended");
+    assert!(echo.contains("\r\n[echo] still here\r\n"), "{echo}");
+    let output = q.output();
+    assert!(!output.contains("KERNEL PANIC"), "{output}");
+    assert!(!output.contains("FAIL"), "{output}");
+}
+
 /// The shell stops a command on Ctrl-C (D98), and a command cannot reach
 /// the keyboard or anything else it was not given (D94 to D97).
 #[test]
 fn ctrl_c_stops_a_command_on_a_pc_and_commands_cannot_reach_the_keyboard() {
     let pc = Pc::build("shell", &["--features", "test-shell"]);
-    let q = Qemu::boot(&pc);
+    // No IOMMU, so no disk (D114): `card:` is then served by a file system
+    // that never answers (D106).
+    let q = Qemu::boot_bare(&pc, "max", &[]);
     q.wait_for_output(PROMPT);
+    assert!(
+        q.output()
+            .contains("\r\ndisk: not used: no IOMMU, so the disk stays off (D114)\r\n"),
+        "{}",
+        q.output()
+    );
     let mut keyboard = q.keyboard();
     let before = q.output().len();
     keyboard.write_all(b"spin\r").unwrap();
@@ -1102,4 +1335,47 @@ fn the_loader_keeps_unsafe_to_its_firmware_module() {
     assert_eq!(allowed, ["mod firmware;", "#[unsafe(no_mangle)]"]);
     let plan = fs::read_to_string(src.join("plan.rs")).unwrap();
     assert!(!plan.contains("unsafe"));
+}
+
+/// Secure Boot with this machine's own key (D116, D128): the firmware
+/// starts the loader only if it carries a good signature from the enrolled
+/// key. The kernel and every program are inside the loader (D118, D129),
+/// so one signature covers them all.
+#[test]
+fn secure_boot_starts_only_a_loader_signed_with_the_enrolled_key() {
+    let pc = Pc::build("secure", &[]);
+    let keys = secure_boot();
+    let signed = keys.sign(&pc.loader, "test");
+    let q = Qemu::boot(&pc.secure_with("signed", &signed));
+    q.wait_for_output(PROMPT);
+    let output = q.kernel_output();
+    for line in [
+        "MiniOS loader",
+        "hello from MiniOS",
+        "disk: reading its data section (2048 blocks from block 71680)",
+    ] {
+        assert!(output.contains(&format!("{line}\r\n")), "{line}\n{output}");
+    }
+    drop(q);
+
+    // The kernel's own words, changed inside the signed loader.
+    let at = signed
+        .windows(17)
+        .position(|w| w == b"hello from MiniOS")
+        .expect("the kernel is inside the loader");
+    let mut tampered = signed.clone();
+    tampered[at..at + 17].copy_from_slice(b"HACKED from MINIO");
+    let unsigned = fs::read(&pc.loader).unwrap();
+    let strangers = keys.sign(&pc.loader, "stranger");
+    for (name, loader) in [
+        ("tampered", tampered),
+        ("unsigned", unsigned),
+        ("strangers", strangers),
+    ] {
+        let q = Qemu::boot(&pc.secure_with(name, &loader));
+        q.wait_for_output("rejected probably by Secure Boot");
+        let output = q.output();
+        assert!(!output.contains("MiniOS loader"), "{name}: {output}");
+        assert!(!output.contains("HACKED"), "{name}: {output}");
+    }
 }

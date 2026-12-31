@@ -213,3 +213,159 @@ pub fn demo_card(path: &std::path::Path) -> std::io::Result<()> {
     let table = partition_table(&[(FAT32, BOOT_START, SECTION), (FAT32, DATA_START, SECTION)]);
     write_card(path, &table, &[(BOOT_START, &boot), (DATA_START, &data)])
 }
+
+/// The PC's disk (D126): a GPT partition table, the firmware's boot
+/// partition, then MiniOS's own. Block numbers and sizes, in 512-byte
+/// blocks. The boot partition is big enough that the firmware reads it as
+/// FAT32, which needs at least 65,525 clusters.
+pub const PC_BOOT_START: u64 = 2048;
+pub const PC_BOOT_BLOCKS: u64 = 69_632;
+pub const PC_DATA_START: u64 = PC_BOOT_START + PC_BOOT_BLOCKS;
+pub const PC_DATA_BLOCKS: u64 = 2048;
+/// Room after the data partition for the backup table, rounded up.
+pub const PC_DISK_BLOCKS: u64 = PC_DATA_START + PC_DATA_BLOCKS + 2048;
+/// GPT's fixed table size: 128 entries of 128 bytes, 32 blocks.
+const GPT_ENTRIES: u64 = 128;
+const GPT_ENTRY: u64 = 128;
+const GPT_TABLE_BLOCKS: u64 = GPT_ENTRIES * GPT_ENTRY / SECTOR as u64;
+
+/// The firmware's boot partition ("EFI System Partition").
+pub const BOOT_TYPE: [u8; 16] = guid(0xc12a_7328, 0xf81f, 0x11d2, 0xba4b_00a0_c93e_c93b);
+/// MiniOS's own partition: chosen for MiniOS, on no list.
+pub const MINIOS_TYPE: [u8; 16] = guid(0x4acd_f21c, 0xd4f6, 0x46ef, 0xb3e0_bae4_62a6_66ad);
+const DISK_ID: [u8; 16] = guid(0x4dc9_d5c7, 0x63c4, 0x4c88, 0xa485_276e_416d_e95e);
+const BOOT_ID: [u8; 16] = guid(0x429a_4cfc, 0xf6fd, 0x44fb, 0x8a77_2986_7db5_0783);
+const DATA_ID: [u8; 16] = guid(0x429a_4cfc, 0xf6fd, 0x44fb, 0x8a77_2986_7db5_0784);
+
+/// A GUID as GPT stores it: the first three parts little-endian, the
+/// last big-endian.
+pub const fn guid(a: u32, b: u16, c: u16, d: u64) -> [u8; 16] {
+    let (a, b, c, d) = (
+        a.to_le_bytes(),
+        b.to_le_bytes(),
+        c.to_le_bytes(),
+        d.to_be_bytes(),
+    );
+    [
+        a[0], a[1], a[2], a[3], b[0], b[1], c[0], c[1], d[0], d[1], d[2], d[3], d[4], d[5], d[6],
+        d[7],
+    ]
+}
+
+/// The CRC-32 GPT uses (the one zip files use).
+pub fn crc32(bytes: &[u8]) -> u32 {
+    let mut crc = !0_u32;
+    for &byte in bytes {
+        crc ^= u32::from(byte);
+        for _ in 0..8 {
+            crc = (crc >> 1) ^ (0xedb8_8320 & (crc & 1).wrapping_neg());
+        }
+    }
+    !crc
+}
+
+/// One GPT entry: its type, its own ID, and its first and last block.
+pub type GptPartition = ([u8; 16], [u8; 16], u64, u64);
+
+/// The blocks of a GPT disk of `blocks` blocks with these partitions:
+/// block 0 (the protective MBR), the primary header and table (blocks 1 to
+/// 33), and the backup table and header at the end, each with its block
+/// number.
+pub fn gpt(blocks: u64, partitions: &[GptPartition]) -> Vec<(u64, Vec<u8>)> {
+    let mut table = vec![0_u8; (GPT_ENTRIES * GPT_ENTRY) as usize];
+    for (i, (kind, id, first, last)) in partitions.iter().enumerate() {
+        let e = &mut table[i * GPT_ENTRY as usize..][..GPT_ENTRY as usize];
+        e[0..16].copy_from_slice(kind);
+        e[16..32].copy_from_slice(id);
+        e[32..40].copy_from_slice(&first.to_le_bytes());
+        e[40..48].copy_from_slice(&last.to_le_bytes());
+    }
+    let table_crc = crc32(&table);
+    let first_usable = 2 + GPT_TABLE_BLOCKS;
+    let last_usable = blocks - 2 - GPT_TABLE_BLOCKS;
+    let header = |me: u64, other: u64, table_at: u64| {
+        let mut h = vec![0_u8; SECTOR];
+        h[0..8].copy_from_slice(b"EFI PART");
+        h[8..12].copy_from_slice(&0x0001_0000_u32.to_le_bytes());
+        h[12..16].copy_from_slice(&92_u32.to_le_bytes());
+        h[24..32].copy_from_slice(&me.to_le_bytes());
+        h[32..40].copy_from_slice(&other.to_le_bytes());
+        h[40..48].copy_from_slice(&first_usable.to_le_bytes());
+        h[48..56].copy_from_slice(&last_usable.to_le_bytes());
+        h[56..72].copy_from_slice(&DISK_ID);
+        h[72..80].copy_from_slice(&table_at.to_le_bytes());
+        h[80..84].copy_from_slice(&(GPT_ENTRIES as u32).to_le_bytes());
+        h[84..88].copy_from_slice(&(GPT_ENTRY as u32).to_le_bytes());
+        h[88..92].copy_from_slice(&table_crc.to_le_bytes());
+        let crc = crc32(&h[..92]);
+        h[16..20].copy_from_slice(&crc.to_le_bytes());
+        h
+    };
+    let protective = partition_table(&[(0xee, 1, u32::try_from(blocks - 1).unwrap_or(u32::MAX))]);
+    let backup_table = blocks - 1 - GPT_TABLE_BLOCKS;
+    vec![
+        (0, protective.to_vec()),
+        (1, header(1, blocks - 1, 2)),
+        (2, table.clone()),
+        (backup_table, table),
+        (blocks - 1, header(blocks - 1, 1, backup_table)),
+    ]
+}
+
+/// The PC's disk image (D126): `boot` files in the boot partition (the
+/// loader at `EFI/BOOT/BOOTX64.EFI`), `data` files in MiniOS's partition.
+/// Sparse, so the empty space takes no room.
+pub fn pc_disk(
+    path: &std::path::Path,
+    boot: &[(&str, &[u8])],
+    data: &[(&str, &[u8])],
+) -> std::io::Result<()> {
+    use std::io::{Seek, SeekFrom, Write};
+    let as_u32 = |n: u64| u32::try_from(n).expect("small disk");
+    let boot = image(as_u32(PC_BOOT_BLOCKS), boot);
+    let data = image(as_u32(PC_DATA_BLOCKS), data);
+    let mut file = std::fs::File::create(path)?;
+    file.set_len(PC_DISK_BLOCKS * SECTOR as u64)?;
+    let table = gpt(
+        PC_DISK_BLOCKS,
+        &[
+            (BOOT_TYPE, BOOT_ID, PC_BOOT_START, PC_DATA_START - 1),
+            (
+                MINIOS_TYPE,
+                DATA_ID,
+                PC_DATA_START,
+                PC_DATA_START + PC_DATA_BLOCKS - 1,
+            ),
+        ],
+    );
+    for (block, bytes) in table
+        .iter()
+        .map(|(b, bytes)| (*b, bytes.as_slice()))
+        .chain([
+            (PC_BOOT_START, boot.as_slice()),
+            (PC_DATA_START, data.as_slice()),
+        ])
+    {
+        // Only blocks with something in them: the rest stays a hole.
+        for (i, chunk) in bytes.chunks(SECTOR).enumerate() {
+            if chunk.iter().any(|&b| b != 0) {
+                file.seek(SeekFrom::Start((block + i as u64) * SECTOR as u64))?;
+                file.write_all(chunk)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The files programs may read on the PC's disk.
+pub const PC_DATA_FILES: &[(&str, &[u8])] = &[
+    ("README.TXT", b"files on the PC's disk\n"),
+    (
+        "DOCS/NOTE.TXT",
+        b"this note lives on the PC's disk, in DOCS\n",
+    ),
+    (
+        "SECRET/KEY.TXT",
+        b"only the whole-disk ticket reaches this\n",
+    ),
+];

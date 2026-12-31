@@ -1,7 +1,7 @@
 # MiniOS plan: a security-focused OS on the Raspberry Pi
 
 **Status: confirmed by Raza on 2026-12-19 (D40).** Target: finished by
-2027-01-09, not a hard deadline. **B0 to B4 are done** (2026-12-20). **B5a is done** (2026-12-20). **B5b is done** (2026-12-20). **B6 is done** (2026-12-21: B6a files, B6b the SD card). **B7 is done** (2026-12-22: the shell, D94 to D100). **B8 is done** (2026-12-28: attack and harden, D101 to D109). **B9a is done** (2026-12-28: the kernel starts on a PC through its own UEFI loader, D110 to D118). **B9b is done** (2026-12-29: programs, screen and keyboard on the PC, D119 to D123). Next: B9c, the PC's disk, the IOMMU and Secure Boot.
+2027-01-09, not a hard deadline. **B0 to B4 are done** (2026-12-20). **B5a is done** (2026-12-20). **B5b is done** (2026-12-20). **B6 is done** (2026-12-21: B6a files, B6b the SD card). **B7 is done** (2026-12-22: the shell, D94 to D100). **B8 is done** (2026-12-28: attack and harden, D101 to D109). **B9a is done** (2026-12-28: the kernel starts on a PC through its own UEFI loader, D110 to D118). **B9b is done** (2026-12-29: programs, screen and keyboard on the PC, D119 to D123). **B9c is done** (2026-12-30: the PC's disk behind its IOMMU, and Secure Boot, D126 to D133). Next: not yet decided (open: the delivery to-dos from the audit).
 
 Part 1 (userspace MiniOS: process management, FIFO, Round Robin, CFS, real
 child processes) is complete.

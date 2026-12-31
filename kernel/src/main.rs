@@ -17,6 +17,11 @@ mod arch;
 mod board;
 
 // `threads` and `programs`: the Pi 3 and the PC (see `build.rs`).
+// The PC's firmware tables, for its IOMMU (D130).
+#[cfg(any(test, target_arch = "x86_64"))]
+#[forbid(unsafe_code)]
+mod acpi;
+// The PC's IOMMU table entries (D127, D131).
 #[cfg(any(test, programs))]
 #[forbid(unsafe_code)]
 mod allowance;
@@ -34,7 +39,6 @@ mod crash;
 mod demo;
 #[cfg(programs)]
 #[forbid(unsafe_code)]
-#[cfg_attr(target_arch = "x86_64", allow(dead_code))]
 mod disk;
 #[cfg(any(test, target_arch = "x86_64"))]
 #[forbid(unsafe_code)]
@@ -57,6 +61,9 @@ mod keyscan;
 #[cfg(target_os = "none")]
 #[forbid(unsafe_code)]
 mod kmain;
+#[cfg(any(test, target_arch = "x86_64"))]
+#[forbid(unsafe_code)]
+mod vtd_format;
 // The rest are also built on the Mac, where their tests run.
 #[cfg(any(test, programs))]
 #[forbid(unsafe_code)]
@@ -85,8 +92,8 @@ mod memcheck;
 mod paging;
 #[cfg(any(test, programs))]
 #[forbid(unsafe_code)]
-// The PC has no card reader we drive (B9c brings its own disk).
-#[cfg_attr(target_arch = "x86_64", allow(dead_code))]
+// Each machine uses one of the two tables: MBR on the Pi, GPT on the PC.
+#[cfg_attr(target_os = "none", allow(dead_code))]
 mod partition;
 #[cfg(all(target_os = "none", feature = "test-programs"))]
 #[forbid(unsafe_code)]

@@ -18,3 +18,7 @@ unsafe_code = "forbid"
 [[bin]]
 name = "make-card"
 required-features = ["make"]
+
+[[bin]]
+name = "make-pc-disk"
+required-features = ["make"]

@@ -110,6 +110,25 @@ pub fn map_device(start: usize, end: usize) -> Result<(), MapError> {
     Ok(())
 }
 
+/// Gives the kernel, and only the kernel, a read-only view of memory
+/// holding the firmware's tables (D130), and returns it. The board has
+/// checked that it is apart from free memory and the screen.
+#[cfg(target_arch = "x86_64")]
+pub fn map_firmware_tables(start: usize, end: usize) -> Result<&'static [u8], MapError> {
+    TABLES.map(start, end, Access::ReadOnly)?;
+    super::tables_changed();
+    // SAFETY: just mapped read-only, and never unmapped. It is the
+    // firmware's reclaimable table memory: no frame list holds it and
+    // nothing in MiniOS writes it, and any bytes are valid `u8`s.
+    // Necessary: nothing safe turns an address into memory.
+    Ok(unsafe {
+        core::slice::from_raw_parts(
+            ptr::with_exposed_provenance(KERNEL_BASE + start),
+            end - start,
+        )
+    })
+}
+
 /// Checks the rules now in force.
 pub fn audit() -> Result<(), &'static str> {
     TABLES.audit()?;

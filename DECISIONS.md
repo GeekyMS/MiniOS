@@ -1082,11 +1082,47 @@ with the IOMMU's interrupt filter on (D127) those would be blocked too. So
 the filter lets exactly two interrupts through: the keyboard's and the
 serial port's, and only from the I/O APIC, whose identity the filter
 checks. No device that copies memory may raise any interrupt.
-Those two lines are handled the hybrid way (as in network drivers'
-"NAPI"): the first byte interrupts, which answers at once; the line is
-then switched off and polled on each timer tick while bytes keep coming,
-and switched back on once it is quiet. Interrupts are good at answering
+Those two lines are handled the hybrid way (interrupt mitigation, as in
+network drivers' "NAPI"): input interrupts as usual, which answers at
+once; a line that interrupts more than 64 times in one 10 ms tick is
+switched off and polled on each tick until a tick finds it quiet, then
+switched back on and checked once more. Interrupts are good at answering
 at once; polling holds up against a flood.
+*Built as:* the budget form above, not "off after the first byte": the
+serial port holds only 16 bytes, so polling every 10 ms from the first
+byte would lose fast input on a real PC, which is why polling alone was
+rejected. Real input stays far below the budget (about 8 interrupts per
+tick at the serial port's full speed); only a stuck or hostile device, or
+an emulator, reaches it.
 **Rejected:** polling them only (up to 10 ms late, and fast serial input
 overflows the port's 16-byte buffer between checks); leaving old-style
 interrupts unfiltered (any device could fake one).
+
+## D133. B9c details (agent's picks while building, for Raza to check)
+- Signing uses `osslsigncode`, the usual Authenticode signer on a Mac:
+  `sbsign` is not packaged for it. The key goes in with `virt-fw-vars`
+  (from `virt-firmware`), installed in its own Python environment under
+  `target/` by `kernel/secure-boot-tools.sh`, without its `crypt_r`
+  dependency, which does not build here and only its password helpers use.
+- QEMU's Homebrew build has no empty settings file for its Secure Boot
+  firmware, so the tests write one, laid out as the firmware's source
+  lays it out. The test key and a stranger's key are made on first use in
+  `target/secure-boot/`.
+- The disk sees its mailbox at address 0x1000 and its buffer at 0x2000,
+  not where they really are. Three or four levels of IOMMU tables, as the
+  IOMMU supports.
+- Every IOMMU unit is switched on, each blocking every device it watches.
+  A unit the firmware left with its queue or filter on is refused, which
+  keeps the disk off. Faults are recorded, never signalled by interrupt.
+- Devices are found on PCI segment 0. Bridges keep their "may copy"
+  switch on, since they only pass on what devices behind them send.
+- Memory the firmware reserves for devices (RMRR) is not honoured: only
+  the disk gets any memory (a gap in `SECURITY.md`).
+- The disk is the first SATA disk on the first AHCI controller. Disk 1 is
+  still called `card:` in the shell on both machines; renaming it is part
+  of the delivery to-dos.
+- The hostile device in the tests is QEMU's teaching device ("edu"),
+  allowed to name any address. A device posing as the keyboard is tried
+  with its own interrupt message, since QEMU only checks the sender of
+  those.
+- `cargo pc` boots the same GPT disk, with an Intel IOMMU.

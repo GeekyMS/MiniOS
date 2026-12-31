@@ -484,6 +484,18 @@ pub fn tables_changed() {
     core::sync::atomic::compiler_fence(Ordering::SeqCst);
 }
 
+/// Writes `bytes` out of the processor's caches to memory, for an IOMMU
+/// that reads its tables without looking in the caches (D131).
+pub fn write_back(bytes: &[u8]) {
+    for line in bytes.chunks(64) {
+        // SAFETY: writes a cache line back; changes no value in memory.
+        // Necessary: only processor instructions can do this.
+        unsafe { asm!("clflush [{}]", in(reg) line.as_ptr(), options(nostack, preserves_flags)) };
+    }
+    // SAFETY: waits for the write-backs above; nothing else.
+    unsafe { asm!("mfence", options(nostack, preserves_flags)) };
+}
+
 /// Makes the processor forget what it remembers about one kernel page,
 /// after its rule was changed or removed.
 #[allow(dead_code)]

@@ -33,6 +33,15 @@ pub struct SystemTable {
     error_out: *mut c_void,
     runtime: *mut c_void,
     boot: *mut BootServices,
+    table_entries: usize,
+    config: *const ConfigEntry,
+}
+
+/// One of the firmware's tables, by kind.
+#[repr(C)]
+struct ConfigEntry {
+    guid: Guid,
+    table: *const c_void,
 }
 
 #[repr(C)]
@@ -61,7 +70,18 @@ struct BootServices {
 }
 
 #[repr(C)]
+#[derive(PartialEq, Eq)]
 struct Guid(u32, u16, u16, [u8; 8]);
+
+/// ACPI 2.0 and later: where the hardware tables start (D130).
+const ACPI: Guid = Guid(
+    0x8868_e871,
+    0xe4f1,
+    0x11d3,
+    [0xbc, 0x22, 0x00, 0x80, 0xc7, 0x3c, 0x88, 0x81],
+);
+/// Memory the firmware keeps ACPI tables in.
+const ACPI_TABLES: u32 = 9;
 
 /// The firmware's screen ("graphics output protocol").
 const GRAPHICS: Guid = Guid(
@@ -254,6 +274,24 @@ impl Firmware {
         }
     }
 
+    /// Where the firmware's hardware tables start (ACPI 2.0's RSDP), or 0.
+    /// The kernel checks everything it finds there.
+    fn rsdp(&self) -> u64 {
+        // SAFETY: the firmware's own list of its tables, `table_entries`
+        // long, valid while boot services are.
+        unsafe {
+            let table = &*self.table;
+            if table.config.is_null() {
+                return 0;
+            }
+            let entries = core::slice::from_raw_parts(table.config, table.table_entries.min(256));
+            entries
+                .iter()
+                .find(|e| e.guid == ACPI)
+                .map_or(0, |e| e.table as u64)
+        }
+    }
+
     /// Ends the firmware's boot services, tells the kernel which memory is
     /// free, and starts it. Only returns if the firmware refuses to step
     /// back.
@@ -266,6 +304,7 @@ impl Firmware {
             return "no memory for the memory map";
         };
         let screen = self.screen();
+        let rsdp = self.rsdp();
         let (mut size, mut key, mut entry_size, mut version) = (0, 0, 0, 0);
         let map_bytes = map.as_mut_ptr().cast::<u8>();
         // The map changes whenever the firmware does anything, and ending
@@ -294,6 +333,7 @@ impl Firmware {
         // From here on, no firmware services: nothing to say anything with.
         let mut list = Handover::new();
         list.screen = screen;
+        list.rsdp = rsdp;
         for at in (0..size).step_by(entry_size) {
             // SAFETY: the firmware filled `size` bytes of the map with
             // entries of `entry_size` bytes, at least 40 each.
@@ -302,8 +342,11 @@ impl Firmware {
             };
             let kind = field(0) as u32;
             let (start, pages) = (field(8), field(24));
+            let end = start.saturating_add(pages.saturating_mul(PAGE));
             if is_free(kind) {
-                list.add(start, start.saturating_add(pages.saturating_mul(PAGE)));
+                list.add(start, end);
+            } else if kind == ACPI_TABLES {
+                list.add_tables(start, end);
             }
         }
         // SAFETY: one page taken above, big enough, and not in `list`.

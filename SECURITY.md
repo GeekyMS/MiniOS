@@ -91,9 +91,10 @@ Status: Planned, Partial, Tested, or Gap (known, not defended).
 | # | Attack | Planned defense | Where | Status | Tests |
 |---|---|---|---|---|---|
 | E1 | Spectre-type CPU leaks | The Pi 4's CPU is affected by several variants; the Pi 3B's simpler CPU is reported not to be. Mitigations to be studied | B5+ | Gap for now | - |
-| E2 | Swapping or editing the SD card | Needs signed boot, planned for later (D35). The Pi 4 offers it; the Pi 3B has no equivalent we can rely on | Later | Gap | - |
+| E2 | Swapping or editing the SD card, or the PC's loader | Signed boot (D35). On the PC: UEFI Secure Boot with MiniOS's own key, covering the loader, the kernel and every program (D116, D128). On the Pi: the Pi 4 offers it; the Pi 3B has no equivalent we can rely on | B9c | Tested on the PC (B9c, with a per-machine test key); gap on the Pi | `secure_boot_starts_only_a_loader_signed_with_the_enrolled_key` |
 | E3 | Stealing the SD card to read its data | Encrypted storage | Later | Gap | - |
 | E4a | A program using the GPU or a DMA device to reach memory it was not given | Every route closed to programs (D38, below) | B3, B5 | Partial: the kernel maps only the device pages it uses, and touching the DMA controller faults (tested). Programs get no device pages at all: their tables are checked to hold only program memory. The GPU mailbox shares a page with the interrupt controller, so the kernel itself could reach it | `memory_the_kernel_does_not_need_is_out_of_reach`, `hostile_programs_are_ended_and_the_kernel_carries_on` |
+| E4c | A device on a PC copying memory it was not given (DMA attacks, e.g. through Thunderbolt), or faking interrupts | The IOMMU, required for the disk (D114): every device blocked but the disk, which reaches two pages; interrupts filtered (D127, D131, D132) | B9c | Tested in QEMU, with gaps (see B9c below) | `hostile_programs_are_ended_on_a_pc_and_the_kernel_carries_on` |
 | E4b | The GPU firmware itself being malicious or buggy | Cannot be prevented on the Pi. Smallest firmware, replaced only through signed boot on a Pi 4 | Later | Gap on the Pi, reduced only | - |
 | E5 | Physical attacks (bus probing, fault injection, power analysis) | Proposed out of scope | - | Gap | - |
 
@@ -484,7 +485,7 @@ its behalf can reach it.
 | A typed line kept in kernel memory by the screen | The screen keeps no copy of what it shows, only where its cursor is: it scrolls by moving its own pixels, and the cursor is drawn by turning pixels around (D124) | Tested: with a letter grid, as first built, the dropped-line scan found the line in the kernel's heap; now it finds it nowhere | `a_dropped_line_leaves_no_copy_in_pc_memory`, `a_release_pc_is_typed_on_at_its_keyboard_and_shows_it_on_screen` |
 | Someone at the serial port typing into a release build | Release builds read only the keyboard; test builds read the serial line too (D122) | Tested | `a_release_pc_is_typed_on_at_its_keyboard_and_shows_it_on_screen` |
 | A command reading what is typed | As on the Pi: one input, readable only with the keyboard ticket, which only the shell holds | Tested | `ctrl_c_stops_a_command_on_a_pc_and_commands_cannot_reach_the_keyboard` |
-| A stuck, missing or flooding keyboard controller hanging the kernel | Every wait on the controller is bounded; at most 32 key codes per interrupt; with the input full, the controller keeps the next key and sends no more interrupts until there is room | Partial: a missing controller is tested; a flood of keys is not | `a_pc_without_a_ps2_keyboard_is_used_over_serial` |
+| A stuck, missing or flooding keyboard controller hanging the kernel | Every wait on the controller is bounded; at most 32 key codes per interrupt; with the input full, the controller keeps the next key and sends no more interrupts until there is room. Since B9c, a line that interrupts too often is polled instead (D132) | Partial: a missing controller is tested, and a flood on the serial line (B9c); a flood of keys is not | `a_pc_without_a_ps2_keyboard_is_used_over_serial`, `a_flood_of_input_is_polled_and_the_pc_carries_on` |
 | Odd key codes turned into control bytes the shell does not expect | The translator only ever gives printable letters, Enter, Backspace, and Ctrl with a letter | Tested on the Mac with every code | `keys_that_type_nothing` |
 
 Known gaps:
@@ -513,6 +514,61 @@ Known gaps:
 - The door's processor tables (GDT, IDT, TSS) can be read by the
   processor's guesses, as on Linux. They hold addresses inside the door,
   which reveal nothing because MiniOS does not move the kernel around.
+
+## The PC's disk, IOMMU and Secure Boot (B9c)
+
+The PC reads its own disk (D113, D126): a GPT disk with the firmware's
+boot partition and MiniOS's partition. The disk is turned on only behind
+an Intel IOMMU (D114, D127): every device's memory copying is switched off
+first, every IOMMU unit is switched on with every device blocked but the
+disk, and the disk reaches only its mailbox and its buffer, at addresses
+of its own (D131). The IOMMU's interrupt filter lets through only the
+keyboard's and the serial port's interrupts, and only from the I/O APIC
+(D132). The firmware starts the loader only if it is signed with MiniOS's
+key (D116, D128), and the loader carries the kernel and every program.
+
+| Attack | Defense | Status | Tests |
+|---|---|---|---|
+| A device copying kernel or program memory (a DMA attack) | No disk without an IOMMU; every device but the disk has no IOMMU entry, so all its copying is refused; its own "may copy" switch is off too, which an honest device obeys | Tested in QEMU: its teaching device ("edu"), switched back on as a hostile one would be, is aimed at a kernel frame holding a secret: the write and the read are refused and recorded, and the secret is unchanged | `hostile_programs_are_ended_on_a_pc_and_the_kernel_carries_on` |
+| The disk (or hostile firmware in it) copying elsewhere | The disk's IOMMU entry maps two pages, at addresses that are not where they really are; nothing else exists for it | Tested: the real disk, told to put a block in a kernel frame, is refused and recorded, the frame unchanged, and the disk still reads afterwards | `hostile_programs_are_ended_on_a_pc_and_the_kernel_carries_on` |
+| The disk lying about what it delivered, or changing data after it is checked | The buffer is wiped before each read; the amount the disk says it delivered is checked; data is copied out before anything looks at it; the file system treats it as hostile (D-2) | Partial: in the code, but QEMU's disk is honest, so no test makes it lie | - |
+| A device faking an interrupt, or posing as the keyboard | The IOMMU's interrupt filter is on with two entries, each checking that the interrupt comes from the I/O APIC; every other interrupt is refused; old-format interrupts are refused, and the driver will not run an IOMMU that lets them through | Partial: a device's own interrupt message posing as the keyboard is refused (wrong sender), and a write naming an empty entry is refused. Two things cannot be tried in QEMU (see gaps) | `hostile_programs_are_ended_on_a_pc_and_the_kernel_carries_on` |
+| A flood of interrupts from a stuck or hostile input device | Hybrid handling (D132): more than 64 interrupts from one line in one 10 ms tick switch it to polling, once per tick, until a tick finds it quiet | Tested on the serial line in QEMU: the flood is polled, the kernel carries on, and typing works afterwards; nothing is lost | `a_flood_of_input_is_polled_and_the_pc_carries_on`, `a_flood_of_input_cannot_stall_the_pc_kernel` |
+| A PC with no IOMMU, or a device no IOMMU watches | The disk stays off and the kernel says why (D114, D131) | Tested in QEMU without an IOMMU. A device outside every unit's watch is tested on the Mac only: QEMU's IOMMU watches every device | `ctrl_c_stops_a_command_on_a_pc_and_commands_cannot_reach_the_keyboard`, `which_unit_watches_a_device` |
+| Lying or damaged firmware tables (ACPI) | Read only from the memory the loader lists for them, mapped read-only; signatures, lengths and checksums checked; every structure bounded; limits on units, devices and path steps | Tested on the Mac with each kind of damage and 20,000 randomly damaged tables | `damaged_firmware_tables_are_refused`, `damaged_iommu_tables_are_refused`, `randomly_damaged_firmware_tables_never_crash_the_reader`, `firmware_tables_are_grown_to_pages_and_checked` |
+| A damaged or crafted partition table | The GPT reader checks the protective MBR, both checksums, that partitions lie in the usable blocks and overlap nothing, and that there is exactly one MiniOS partition | Tested on the Mac with each kind of damage and 5,000 randomly damaged tables | `broken_gpt_tables_are_refused`, `damaged_gpt_tables_never_give_a_partition_outside_the_disk`, `the_minios_partition_is_found_on_a_good_disk` |
+| A program reaching the boot partition (the loader) | Block numbers count from the start of MiniOS's partition; anything past its end is refused (D126) | Tested: reads past the end are refused | `hostile_programs_are_ended_on_a_pc_and_the_kernel_carries_on` |
+| A tampered loader, kernel or program (a bootkit) | Secure Boot with MiniOS's own key; one signature covers the loader, the kernel and every program (D116, D118, D128) | Tested: the signed loader starts; one with the kernel's own text changed inside, an unsigned one and one signed with another key are all refused by the firmware | `secure_boot_starts_only_a_loader_signed_with_the_enrolled_key` |
+
+Known gaps:
+- **The DMA window before the IOMMU is on (to do, D131).** While the
+  firmware and the loader run, and until the kernel starts the disk, a
+  device can copy memory. The kernel turns the IOMMU on as its first
+  device step and says whether the firmware promised to protect that
+  window (QEMU's does not).
+- **Two filter checks cannot be tried in QEMU.** Its IOMMU lets old-format
+  interrupts through once the filter is on (real ones refuse them), and it
+  does not know who sent a plain memory write, so it skips the sender
+  check for those. Real hardware is needed for both.
+- **AMD PCs: no disk (D127).** Only Intel's IOMMU is supported; AMD's comes
+  later.
+- **Memory firmware reserves for devices (RMRR) is not honoured.** Only the
+  disk gets any memory, so a device the firmware expects to keep working
+  (for example a USB keyboard imitating a PS/2 one) may stop once the
+  IOMMU is on. Not seen in QEMU.
+- **The test key is per machine, in `target/`** (D128). Anyone who can
+  read that folder can sign a loader this machine's test firmware trusts.
+  Keys for real PCs are a later decision.
+- Whether QEMU's IOMMU makes the kernel write its tables out of the caches
+  (the path for IOMMUs that do not look in them) was not checked, so that
+  path may be untested.
+- Under QEMU's Secure Boot firmware, which keeps more of the first 32 MB
+  for itself, the kernel has 5 MB of its own memory instead of 23 MB. The
+  shell runs; the attack suite was not run under Secure Boot.
+- Only PCI segment 0 is scanned. Bridges keep their "may copy" switch on,
+  as they only pass on what the devices behind them send.
+- The GPT backup copy is not read: a damaged primary table is refused, not
+  repaired.
 
 ## The GPU and DMA path (D38)
 

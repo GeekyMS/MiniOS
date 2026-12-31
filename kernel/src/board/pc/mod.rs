@@ -3,13 +3,19 @@ use super::mmio;
 use crate::arch::lock::Lock;
 use crate::handover::Handover;
 
+pub mod ahci;
 pub mod clock;
+#[cfg(feature = "test-programs")]
+pub mod dma_attack;
 pub mod interrupts;
 pub mod keyboard;
+mod pci;
 mod port;
 pub mod rng;
 pub mod screen;
+pub mod storage;
 pub mod uart;
+mod vtd;
 
 pub const NAME: &str = "PC";
 

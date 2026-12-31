@@ -73,8 +73,8 @@ fn run(_: usize) {
         }
         Err(why) => println!("cannot start librarian: {why:?}"),
     }
-    // The test boots the Pi with the demo card (D90). A PC has no card
-    // reader we drive.
+    // The test boots the Pi with the demo card (D90), and the PC with its
+    // disk behind an IOMMU (D126, D131).
     let card = disk::start_card();
     #[cfg(target_arch = "aarch64")]
     check(
@@ -82,7 +82,13 @@ fn run(_: usize) {
         matches!(card, Ok(s) if s.first == 4096 && s.count == 2048),
     );
     #[cfg(target_arch = "x86_64")]
-    check("a PC has no card to read", card.is_err());
+    {
+        check(
+            "the PC disk's MiniOS partition is found, through the IOMMU",
+            matches!(card, Ok(s) if s.first == 71680 && s.count == 2048),
+        );
+        dma_attacks(&mut check);
+    }
     check(
         "the card is looked for only once",
         disk::start_card().is_err(),
@@ -174,6 +180,64 @@ fn ended(started: &Result<Started, StartError>) -> Option<Outcome> {
 /// waiting at a point nobody serves (D125). The kernel must refuse more
 /// for one of its own limits, not for want of heap, and its heap must
 /// keep a quarter free. Closing the point ends them all.
+/// The IOMMU against a disk aimed elsewhere and a hostile device (D131).
+#[cfg(target_arch = "x86_64")]
+fn dma_attacks(check: &mut dyn FnMut(&str, bool)) {
+    use crate::board::{dma_attack, storage};
+    check(
+        "reading the disk through the IOMMU caused no fault",
+        storage::faults().is_empty(),
+    );
+    let mut first = [0; disk::BLOCK];
+    let read = disk::read(disk::CARD, 0, &mut first).is_ok();
+    let Some(mut secret) = crate::arch::memory::allocate_frame() else {
+        check("a frame for the disk test", false);
+        return;
+    };
+    crate::arch::memory::contents(&mut secret).fill(0x5a);
+    let target = secret.address();
+    let _ = disk::aim_disk_at(target);
+    let kept = crate::arch::memory::contents(&mut secret)
+        .iter()
+        .all(|&b| b == 0x5a);
+    let faults = storage::faults();
+    let blocked = faults.iter().any(|f| f.address == target as u64);
+    crate::arch::memory::free_frame(secret);
+    let mut again = [0; disk::BLOCK];
+    let still = disk::read(disk::CARD, 0, &mut again).is_ok() && again == first;
+    println!("disk aimed at kernel memory: faults {faults:?}");
+    check(
+        "the disk, aimed at kernel memory, is blocked and the memory unchanged",
+        read && kept && blocked,
+    );
+    check("the disk still reads after being blocked", still);
+    let Some(attack) = dma_attack::run() else {
+        check("the hostile test device is there", false);
+        return;
+    };
+    check(
+        "every device but the disk had its memory copying off",
+        attack.was_stopped && attack.earlier_faults.is_empty(),
+    );
+    check(
+        "a hostile device writing kernel memory is blocked, the memory unchanged",
+        attack.write_blocked && attack.secret_kept,
+    );
+    check(
+        "a hostile device reading kernel memory is blocked",
+        attack.read_blocked,
+    );
+    println!("fake interrupt: faults {:?}", attack.interrupt_faults);
+    check(
+        "a hostile device posing as the keyboard's interrupt is blocked",
+        attack.posing_blocked,
+    );
+    check(
+        "a hostile device faking any other interrupt is blocked",
+        attack.interrupt_blocked,
+    );
+}
+
 fn full_house() -> bool {
     let Some(point) = talk::new_point() else {
         return false;

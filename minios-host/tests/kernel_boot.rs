@@ -891,19 +891,22 @@ fn no_new_unsafe_has_crept_in() {
     let expected = [
         // Shared by both processors.
         ("arch/lock.rs", 2),
-        ("arch/memory.rs", 9),
+        // B9c: a read-only view of the firmware's tables (D130).
+        ("arch/memory.rs", 10),
         ("board/mmio.rs", 2),
         // The Pi.
         ("arch/aarch64/mod.rs", 18),
         ("arch/aarch64/programs.rs", 2),
         ("arch/aarch64/timer.rs", 3),
-        // The PC (B9). B9b: entering a program, and reading the flags.
+        // The PC (B9). B9b: entering a program, and reading the flags. B9c:
+        // writing the IOMMU's tables out of the caches (D131), and 32-bit
+        // ports for PCI devices (D130).
         ("arch/x86_64/cpu.rs", 6),
         ("arch/x86_64/descriptors.rs", 2),
-        ("arch/x86_64/mod.rs", 17),
+        ("arch/x86_64/mod.rs", 19),
         ("arch/x86_64/programs.rs", 2),
         ("arch/x86_64/timer.rs", 1),
-        ("board/pc/port.rs", 2),
+        ("board/pc/port.rs", 4),
     ];
     let src = root().join("kernel/src");
     let mut dirs = vec![src.clone()];

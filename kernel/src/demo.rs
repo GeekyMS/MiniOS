@@ -45,13 +45,15 @@ pub fn start() {
     let card = match disk::start_card() {
         Ok(section) => {
             println!(
-                "SD card: reading its data section ({} blocks from block {})",
-                section.count, section.first
+                "{}: reading its data section ({} blocks from block {})",
+                disk::NAME,
+                section.count,
+                section.first
             );
             Some(programs::start_file_system(PROGRAM_LIMIT, disk::CARD))
         }
         Err(why) => {
-            println!("SD card: not used: {why}");
+            println!("{}: not used: {why}", disk::NAME);
             None
         }
     };

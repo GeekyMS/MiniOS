@@ -1,8 +1,9 @@
 //! The disks programs can read, a block at a time, through a disk ticket
-//! (D84, D89): the memory disk built into the kernel, and the data section
-//! of the SD card (D90). Block numbers on the card count from the start of
-//! that section, so nothing else on the card can be named. A PC has no card
-//! reader we drive; its own disk comes in B9c (D113).
+//! (D84, D89): the memory disk built into the kernel, and the machine's
+//! own disk: on the Pi the SD card's data section (D90), on a PC the
+//! MiniOS partition of its SATA disk (D126), behind the IOMMU (D131).
+//! Block numbers count from the start of that section, so nothing else on
+//! the disk can be named.
 use core::fmt;
 
 use crate::arch::lock::Lock;
@@ -10,13 +11,34 @@ use crate::arch::lock::Lock;
 use crate::arch::timer::now_us;
 #[cfg(target_arch = "aarch64")]
 use crate::board;
-#[cfg(target_arch = "aarch64")]
 use crate::partition;
 use crate::partition::{Section, TableError};
 #[cfg(target_arch = "aarch64")]
+use crate::sd::Card;
+use crate::sd::SdError;
+#[cfg(target_arch = "aarch64")]
 use crate::sd::{self, Host, Reg};
-use crate::sd::{Card, SdError};
 use crate::threads;
+
+/// The machine's own disk, as its driver knows it.
+#[cfg(target_arch = "x86_64")]
+type Card = board::ahci::Sata;
+#[cfg(target_arch = "x86_64")]
+use crate::board;
+
+/// What the machine's own disk is called when the kernel reports on it.
+#[cfg(target_arch = "aarch64")]
+#[cfg_attr(
+    any(feature = "test-programs", feature = "test-threads"),
+    allow(dead_code)
+)]
+pub const NAME: &str = "SD card";
+#[cfg(target_arch = "x86_64")]
+#[cfg_attr(
+    any(feature = "test-programs", feature = "test-threads"),
+    allow(dead_code)
+)]
+pub const NAME: &str = "disk";
 
 pub const BLOCK: usize = 512;
 /// Which disk a disk ticket reads.
@@ -38,12 +60,13 @@ enum Slot {
 static SLOT: Lock<Slot> = Lock::new(Slot::NotStarted);
 
 pub enum CardError {
+    #[cfg_attr(target_arch = "x86_64", allow(dead_code))]
     Sd(SdError),
     Table(TableError),
     AlreadyStarted,
-    /// This machine has no SD card reader the kernel drives.
-    #[cfg_attr(target_arch = "aarch64", allow(dead_code))]
-    NoReader,
+    /// The PC's disk could not be used safely, or at all.
+    #[cfg(target_arch = "x86_64")]
+    Pc(board::storage::Why),
 }
 
 impl fmt::Display for CardError {
@@ -61,8 +84,15 @@ impl fmt::Display for CardError {
             CardError::Table(TableError::NotFat32) => "the data section is not FAT32",
             CardError::Table(TableError::OutsideCard) => "the data section is outside the card",
             CardError::Table(TableError::Overlaps) => "the data section overlaps another",
+            CardError::Table(TableError::BadHeader) => "a damaged GPT header",
+            CardError::Table(TableError::BadChecksum) => {
+                "the GPT table does not match its checksum"
+            }
+            CardError::Table(TableError::TwoData) => "two MiniOS partitions",
+            CardError::Table(TableError::Unreadable) => "the partition table could not be read",
             CardError::AlreadyStarted => "already started",
-            CardError::NoReader => "this machine has no card reader",
+            #[cfg(target_arch = "x86_64")]
+            CardError::Pc(why) => return write!(f, "{why}"),
         };
         f.write_str(why)
     }
@@ -111,28 +141,43 @@ pub fn start_card() -> Result<Section, CardError> {
     if !first {
         return Err(CardError::AlreadyStarted);
     }
-    let found = find_card();
-    SLOT.with(|slot| {
-        *slot = match found {
-            Ok((section, card)) => Slot::Ready(section, card),
-            Err(_) => Slot::Gone,
-        }
-    });
-    found.map(|(section, _)| section)
+    let (new, result) = match find_card() {
+        Ok((section, card)) => (Slot::Ready(section, card), Ok(section)),
+        Err(why) => (Slot::Gone, Err(why)),
+    };
+    SLOT.with(|slot| *slot = new);
+    result
 }
 
+/// Turns the PC's disk on behind its IOMMU (D131) and finds MiniOS's
+/// partition (D126).
 #[cfg(target_arch = "x86_64")]
 fn find_card() -> Result<(Section, Card), CardError> {
-    Err(CardError::NoReader)
+    let started = board::storage::start().map_err(CardError::Pc)?;
+    crate::console::println!(
+        "IOMMU: {} unit(s) on, every device blocked but the disk; the firmware {} it kept DMA protection on while it ran",
+        started.units,
+        if started.protected_startup {
+            "says"
+        } else {
+            "does not say"
+        }
+    );
+    let mut sata = started.sata;
+    let blocks = sata.blocks();
+    let section =
+        partition::gpt_data_section(&mut |b, out| sata.read(b, out).map_err(|_| ()), blocks)
+            .map_err(CardError::Table)?;
+    Ok((section, sata))
 }
 
 #[cfg(target_arch = "x86_64")]
-fn read_card(_: &Card, _: u64, _: &mut [u8; BLOCK]) -> Result<(), SdError> {
-    Err(SdError::NoCard)
+fn read_card(card: &mut Card, block: u64, out: &mut [u8; BLOCK]) -> Result<(), SdError> {
+    card.read(block, out).map_err(|_| SdError::BadAnswer)
 }
 
 #[cfg(target_arch = "aarch64")]
-fn read_card(card: &Card, block: u64, out: &mut [u8; BLOCK]) -> Result<(), SdError> {
+fn read_card(card: &mut Card, block: u64, out: &mut [u8; BLOCK]) -> Result<(), SdError> {
     sd::read_block(&mut Pi, card, block, out)
 }
 
@@ -164,9 +209,9 @@ pub fn read(which: u8, block: u64, out: &mut [u8; BLOCK]) -> Result<u64, DiskErr
             Ok(blocks)
         }
         CARD => {
-            let (section, card) = take_card()?;
+            let (section, mut card) = take_card()?;
             let result = if block < section.count {
-                read_card(&card, section.first + block, out).map_err(|_| DiskError::Failed)
+                read_card(&mut card, section.first + block, out).map_err(|_| DiskError::Failed)
             } else {
                 Err(DiskError::OutOfRange)
             };
@@ -181,17 +226,27 @@ pub fn read(which: u8, block: u64, out: &mut [u8; BLOCK]) -> Result<u64, DiskErr
 /// driver's time limits (D91).
 fn take_card() -> Result<(Section, Card), DiskError> {
     loop {
-        let taken = SLOT.with(|slot| match *slot {
-            Slot::Ready(section, card) => {
-                *slot = Slot::InUse;
-                Some(Ok((section, card)))
-            }
+        let taken = SLOT.with(|slot| match core::mem::replace(slot, Slot::InUse) {
+            Slot::Ready(section, card) => Some(Ok((section, card))),
             Slot::InUse => None,
-            Slot::NotStarted | Slot::Gone => Some(Err(DiskError::NoDisk)),
+            other => {
+                *slot = other;
+                Some(Err(DiskError::NoDisk))
+            }
         });
         match taken {
             Some(result) => return result,
             None => threads::give_way(),
         }
     }
+}
+
+/// Test builds only: aims the PC's disk at the kernel frame `physical`,
+/// as a disk with hostile firmware might (D131). The IOMMU must stop it.
+#[cfg(all(target_arch = "x86_64", feature = "test-programs"))]
+pub fn aim_disk_at(physical: usize) -> Result<(), DiskError> {
+    let (section, mut card) = take_card()?;
+    let result = card.aim_at(physical as u64).map_err(|_| DiskError::Failed);
+    SLOT.with(|slot| *slot = Slot::Ready(section, card));
+    result
 }
