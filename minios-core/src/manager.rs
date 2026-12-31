@@ -205,10 +205,10 @@ impl<S: Scheduler, E: Executor> Manager<S, E> {
         self.table.check_insert(&name, nice)?;
         let handle = exec_of(&mut self.exec)?.spawn(burst_ms)?;
         let result = self.add(name, nice, Backend::External { handle }, now_ms);
-        if result.is_err() {
-            if let Some(exec) = self.exec.as_mut() {
-                let _ = exec.kill(handle);
-            }
+        if result.is_err()
+            && let Some(exec) = self.exec.as_mut()
+        {
+            let _ = exec.kill(handle);
         }
         result
     }
@@ -354,10 +354,10 @@ impl<S: Scheduler, E: Executor> Manager<S, E> {
         }
         // Safety net: make sure no OS process outlives its record. A no-op
         // if it was already reaped.
-        if let Some(h) = handle {
-            if let Some(exec) = self.exec.as_mut() {
-                let _ = exec.kill(h);
-            }
+        if let Some(h) = handle
+            && let Some(exec) = self.exec.as_mut()
+        {
+            let _ = exec.kill(h);
         }
         Ok(())
     }
@@ -413,12 +413,10 @@ impl<S: Scheduler, E: Executor> Manager<S, E> {
         self.sched.dequeue(id);
         // Only a process that was on the CPU needs stopping; Ready ones
         // are already stopped at the OS level.
-        if was_running {
-            if let Some(h) = handle {
-                let stopped = exec_of(&mut self.exec).and_then(|e| Ok(e.stop(h)?));
-                if stopped.is_err() {
-                    self.lose(id);
-                }
+        if was_running && let Some(h) = handle {
+            let stopped = exec_of(&mut self.exec).and_then(|e| Ok(e.stop(h)?));
+            if stopped.is_err() {
+                self.lose(id);
             }
         }
         Ok(())
@@ -442,10 +440,10 @@ impl<S: Scheduler, E: Executor> Manager<S, E> {
             self.running = None;
         }
         let handle = self.table.get(id).and_then(|r| external_handle(&r.backend));
-        if let Some(h) = handle {
-            if let Some(exec) = self.exec.as_mut() {
-                let _ = exec.kill(h);
-            }
+        if let Some(h) = handle
+            && let Some(exec) = self.exec.as_mut()
+        {
+            let _ = exec.kill(h);
         }
         self.stats.remove(&id);
         self.table.remove(id)

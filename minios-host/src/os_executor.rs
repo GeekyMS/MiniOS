@@ -170,10 +170,11 @@ impl OsExecutor {
     /// and a lost one costs at most a tick. Direct users of the executor
     /// that do not poll can call this themselves.
     pub fn nudge(&mut self, handle: ExecHandle) {
-        if let Some(entry) = self.inner.borrow().procs.get(&handle) {
-            if entry.running && entry.pending_exit.is_none() {
-                let _ = kill(entry.pid, Signal::SIGCONT);
-            }
+        if let Some(entry) = self.inner.borrow().procs.get(&handle)
+            && entry.running
+            && entry.pending_exit.is_none()
+        {
+            let _ = kill(entry.pid, Signal::SIGCONT);
         }
     }
 

@@ -193,10 +193,10 @@ impl Scheduler for CfsScheduler {
                 self.queued_weight
             ));
         }
-        if let Some(c) = &self.current {
-            if self.heap.contains(c.id) {
-                return Err(format!("cfs: running id {} is also queued", c.id));
-            }
+        if let Some(c) = &self.current
+            && self.heap.contains(c.id)
+        {
+            return Err(format!("cfs: running id {} is also queued", c.id));
         }
         Ok(())
     }
@@ -238,8 +238,10 @@ mod tests {
 
     #[test]
     fn enqueue_clamps_a_low_vruntime_up_to_min_vruntime() {
-        let mut s = CfsScheduler::default();
-        s.min_vruntime = 5_000;
+        let mut s = CfsScheduler {
+            min_vruntime: 5_000,
+            ..CfsScheduler::default()
+        };
         let mut stale = record(1, 0, 100); // e.g. resumed after a long stop
         s.enqueue(&mut stale, 0).unwrap();
         assert_eq!(stale.vruntime, 5_000);
@@ -247,8 +249,10 @@ mod tests {
 
     #[test]
     fn enqueue_never_lowers_a_higher_vruntime() {
-        let mut s = CfsScheduler::default();
-        s.min_vruntime = 5_000;
+        let mut s = CfsScheduler {
+            min_vruntime: 5_000,
+            ..CfsScheduler::default()
+        };
         let mut ahead = record(1, 0, 9_000);
         s.enqueue(&mut ahead, 0).unwrap();
         assert_eq!(ahead.vruntime, 9_000);

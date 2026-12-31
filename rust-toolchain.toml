@@ -1,0 +1,7 @@
+# The Rust version MiniOS is built and tested with (D135). Changing it is a
+# deliberate step: update this line, then run every test.
+[toolchain]
+channel = "1.98.1"
+targets = ["aarch64-unknown-none-softfloat", "x86_64-unknown-none", "x86_64-unknown-uefi"]
+components = ["rustfmt", "clippy", "llvm-tools"]
+profile = "minimal"

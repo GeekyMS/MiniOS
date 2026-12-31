@@ -251,11 +251,11 @@ fn short_interactive_style_job_still_finishes_while_a_hog_runs() {
     let short = sim.spawn("short", 0, 4).unwrap();
     let mut done_at = None;
     for _ in 0..100 {
-        if let TickOutcome::Exited(id) = sim.step().unwrap() {
-            if id == short {
-                done_at = Some(sim.now_ms());
-                break;
-            }
+        if let TickOutcome::Exited(id) = sim.step().unwrap()
+            && id == short
+        {
+            done_at = Some(sim.now_ms());
+            break;
         }
     }
     // It must finish within a couple of periods, not wait for the hog.

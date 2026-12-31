@@ -1181,3 +1181,30 @@ hide the order MiniOS was built in); a documentation website, one file
 per decision, an RFC process (too much for a project this size);
 deleting the course material (moved to `docs/history/` instead).
 *Later:* a license (Raza).
+
+## D135. CI, a pinned toolchain, and byte-for-byte reproducible builds (Raza)
+- **Toolchain:** Rust 1.98.1, pinned in `rust-toolchain.toml` with the
+  three targets and the components the build needs. Updating it is a
+  deliberate one-line change.
+- **CI:** GitHub Actions on macOS, matching the development machine. It
+  runs formatting, clippy with warnings as errors, both machines' builds,
+  and `cargo test --workspace`, every QEMU boot test and the Secure Boot
+  test included. On every push to any branch, and on pull requests.
+- **Flaky timing tests:** the boot tests run with less parallelism; no
+  automatic retries, which could hide a real failure.
+- **Test results:** a summary table on each run's page, the serial output
+  of any failed boot attached to the run, and a status badge in the
+  README. Made from `cargo test`'s own output, no extra tools.
+- **Supply chain:** only GitHub's own actions, each pinned to a commit.
+  Rust comes from the runner's rustup, reading the toolchain file. Builds
+  use `--locked`.
+- **Reproducible builds,** in Raza's definition: given the same source and
+  the specified build environment, independent builds produce
+  byte-for-byte identical binaries. CI builds the kernel and the loader
+  twice, in different places, and fails if they differ. If something
+  varies that cannot be removed simply, the agent stops and asks.
+- The old clippy lints are fixed first, so that clippy can be an error.
+*Rejected:* Linux runners (Linux validation is deferred); Mac tests only
+(would skip most security tests); automatic retries; `cargo-nextest` and
+community actions (outside code); reproducible inputs only (not what
+reproducible means).

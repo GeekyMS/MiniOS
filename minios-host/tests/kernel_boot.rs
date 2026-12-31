@@ -93,8 +93,10 @@ impl Kernel {
     fn semihosting_calls(&self) -> usize {
         fs::read(&self.image)
             .unwrap()
-            .chunks_exact(4)
-            .filter(|w| u32::from_le_bytes((*w).try_into().unwrap()) == SEMIHOSTING_CALL)
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .filter(|w| u32::from_le_bytes(**w) == SEMIHOSTING_CALL)
             .count()
     }
 }
@@ -1118,9 +1120,10 @@ fn the_sd_card_is_read_and_bad_cards_change_nothing_else() {
     let mut bad_flag = make::partition_table(&good);
     bad_flag[446 + 16] = 0x12;
 
-    // Name, partition table, data section, card size, lines expected.
     let reading = "SD card: reading its data section (2048 blocks from block 4096)";
-    let cases: Vec<(&str, [u8; 512], &[u8], u64, Vec<&str>)> = vec![
+    // Name, partition table, data section, card size, lines expected.
+    type Case<'a> = (&'a str, [u8; 512], &'a [u8], u64, Vec<&'a str>);
+    let cases: Vec<Case> = vec![
         (
             "old",
             make::partition_table(&good),
