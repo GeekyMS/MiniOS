@@ -20,7 +20,8 @@ pub enum Ticket {
     /// with `badge`, which only the server chose (D81, D87).
     Talk { point: u8, badge: u64 },
     /// May read this disk, a block at a time (D84, D89): 0 the memory
-    /// disk, 1 the SD card's data section (`disk`).
+    /// disk, 1 the machine's own disk: the SD card's data section on the
+    /// Pi, the MiniOS partition on a PC (`disk`).
     Disk(u8),
     /// May read what is typed, and show text untagged (D94). The kernel
     /// gives it to the shell alone. Never passed on.

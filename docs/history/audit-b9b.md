@@ -1,5 +1,10 @@
 # MiniOS audit report
 
+> **Historical document.** This audit describes the code at commit
+> `338e456` (milestone B9b, 2026-12-29). Its fixes are recorded as D125 in
+> [DECISIONS.md](../../DECISIONS.md); file and line references below may no
+> longer match the current code.
+
 Brief followed: `audit.md`. Mode: investigation only. No production code
 was changed. Everything below was checked against the source at the
 commit named, unless marked otherwise.

@@ -2,9 +2,9 @@
 
 The first H230 discussion: Rust ownership and memory, shown with
 process-oriented examples in
-[minios-host/src/ownership.rs](minios-host/src/ownership.rs). Kept here as
+[minios-host/src/ownership.rs](../../minios-host/src/ownership.rs). Kept here as
 written for Topic 1; the rest of MiniOS has moved on (see
-[README.md](README.md)).
+[README.md](../../README.md)).
 
 ## `String`
 
@@ -91,7 +91,7 @@ The core message is `borrow of moved value`: the compiler tracks that
 
 This project itself never leaves that snippet uncommented — see the
 commented-out line in `string_is_moved_into_load_process` in
-[minios-host/src/ownership.rs](minios-host/src/ownership.rs).
+[minios-host/src/ownership.rs](../../minios-host/src/ownership.rs).
 
 ## Memory diagram
 

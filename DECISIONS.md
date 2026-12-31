@@ -4,6 +4,31 @@ One entry per decision. **Raza** = decided by Raza. **Delegated** = Raza
 asked the agent to choose. **Default** = a small item the agent filled in
 from the approved plan's proposal; change any of these freely.
 
+A decision that changes gets a new entry saying what it supersedes; an
+entry is corrected in place only to record how it was built (as D132). Search for `D66.` to find entry D66.
+
+## Index by subsystem
+
+| Subsystem | Decisions | Document |
+|---|---|---|
+| Scheduler core (Part 1) | D1 to D24, D41, D42 | [docs/subsystems/scheduler-core.md](docs/subsystems/scheduler-core.md) |
+| Project scope, security goals, rules | D25 to D40, D43, D44, D47, D59, D104, D134 | [docs/architecture.md](docs/architecture.md), [SECURITY.md](SECURITY.md) |
+| Workspace and build | D29, D45, D108 | [docs/reference/build.md](docs/reference/build.md) |
+| Boot | D46, D48 to D50, D110, D111, D115, D116, D118 | [docs/subsystems/boot.md](docs/subsystems/boot.md) |
+| Interrupts and time | D51 to D55, D132 | [docs/subsystems/interrupts-and-time.md](docs/subsystems/interrupts-and-time.md) |
+| Memory | D56 to D60, D68 to D70, D121 | [docs/subsystems/memory.md](docs/subsystems/memory.md) |
+| Threads | D61 to D65 | [docs/subsystems/threads.md](docs/subsystems/threads.md) |
+| Programs and requests | D67, D71, D72, D76, D77, D85, D96, D98, D101, D106, D107, D120, D129 | [docs/subsystems/programs.md](docs/subsystems/programs.md), [docs/reference/requests.md](docs/reference/requests.md) |
+| Tickets | D66, D73 to D75, D78, D79 | [docs/subsystems/tickets.md](docs/subsystems/tickets.md) |
+| Messages and files | D33, D80 to D83, D86 to D88 | [docs/subsystems/ipc-and-files.md](docs/subsystems/ipc-and-files.md) |
+| Storage | D84, D89 to D93, D113, D126 | [docs/subsystems/storage.md](docs/subsystems/storage.md) |
+| IOMMU and DMA | D38, D114, D127, D130, D131, D133 | [docs/subsystems/iommu.md](docs/subsystems/iommu.md) |
+| Console and input | D112, D119, D122 to D124 | [docs/subsystems/console-and-input.md](docs/subsystems/console-and-input.md) |
+| Shell | D94, D95, D97, D99, D100 | [docs/subsystems/shell.md](docs/subsystems/shell.md) |
+| Testing and hardening | D49, D102, D103, D105, D109, D125 | [docs/reference/testing.md](docs/reference/testing.md) |
+| Secure Boot tooling | D128 | [docs/reference/build.md](docs/reference/build.md) |
+| Open, or to do later | D117 (the VM), D102 (fuzzer), to-dos in [PLAN.md](PLAN.md) | — |
+
 ## D1. The clock lives outside the core (Raza)
 Time is owned by the outer driver (`sim.rs`). Core types (`manager`,
 `scheduler`, `process`, `stats`, `ready_queue`) only receive `now_ms` as an
@@ -1126,3 +1151,33 @@ interrupts unfiltered (any device could fake one).
   with its own interrupt message, since QEMU only checks the sender of
   those.
 - `cargo pc` boots the same GPT disk, with an Intel IOMMU.
+
+## D134. How the documentation is organized (Raza)
+The documentation is rebuilt around what a reader needs, after studying
+Hubris, Firecracker, Fuchsia and Linux:
+- `README.md` is a hub: what MiniOS is, its status, a quick start and a
+  map. It is the one place that says how the repository was made: the
+  code was written with an AI coding agent; the architectural decisions
+  are Raza's (this file says whose each one is), and Raza reviewed the
+  work.
+- `docs/` holds a getting-started guide, an architecture overview, one
+  document per subsystem (all with the same sections), references (the
+  requests programs make, the build, the tests, a glossary) and
+  `history/` for the course material MiniOS grew out of.
+- `SECURITY.md`, `DECISIONS.md`, `PLAN.md` and `EXPERIMENTS.md` stay at
+  the top. `SECURITY.md` keeps its milestone order, so the order MiniOS
+  was built in stays visible, and gains a trust model, a table of what
+  each milestone (B0 to B9c) meant, and how to report a vulnerability
+  (GitHub's private reporting).
+- MiniOS's own names stay (tickets, the door, requests); the standard
+  term is given where each first appears, and in the glossary.
+- Each fact has one home: `SECURITY.md` says what is defended and
+  tested, this file says why, the subsystem documents say how, and link
+  to the others rather than repeat them.
+- Source comments are changed only where they are wrong.
+*Rejected:* a `CONTRIBUTING.md` (Raza: not wanted; the rules live in the
+architecture document); regrouping `SECURITY.md` by subsystem (it would
+hide the order MiniOS was built in); a documentation website, one file
+per decision, an RFC process (too much for a project this size);
+deleting the course material (moved to `docs/history/` instead).
+*Later:* a license (Raza).

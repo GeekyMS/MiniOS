@@ -1,6 +1,8 @@
-//! The requests a program can make, read from its registers: the number in
-//! x8, the arguments in x0 to x4, the answer back in x0 (and x1 for the
-//! requests with two answers).
+//! The requests a program can make, read from its registers. On the Pi:
+//! the number in x8, the arguments in x0 to x4, the answer back in x0 (and
+//! x1 for the requests with two answers). On a PC (D120): the number in
+//! rax, the arguments in rdi, rsi, rdx, rcx and r8, the answer in rax (and
+//! rdx).
 //! Anything that needs permission names the ticket for it (D66).
 use crate::layout::MAX_EXTRA;
 use crate::paging::PAGE;

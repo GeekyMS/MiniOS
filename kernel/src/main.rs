@@ -21,7 +21,6 @@ mod board;
 #[cfg(any(test, target_arch = "x86_64"))]
 #[forbid(unsafe_code)]
 mod acpi;
-// The PC's IOMMU table entries (D127, D131).
 #[cfg(any(test, programs))]
 #[forbid(unsafe_code)]
 mod allowance;
@@ -61,6 +60,7 @@ mod keyscan;
 #[cfg(target_os = "none")]
 #[forbid(unsafe_code)]
 mod kmain;
+// The PC's IOMMU table entries (D127, D131).
 #[cfg(any(test, target_arch = "x86_64"))]
 #[forbid(unsafe_code)]
 mod vtd_format;

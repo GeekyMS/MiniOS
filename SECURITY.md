@@ -5,24 +5,86 @@ from the start (D31). This file records what we defend against, how, and
 where each defense gets built. Read it before every milestone and update it
 in the same commit as the code.
 
-**Status: B9b done. The kernel runs untrusted programs at EL0, each in its
-own memory, and survives a set of hostile ones. Programs can do only what
-their tickets allow (D66), and start other programs with part of what they
-hold. The file system is a program like any other (D33), reached by
-messages, and a folder ticket reaches only that folder (D81). The SD card
-is read by a small kernel driver without DMA, and programs reach only its
-data section, through their own copy of the file system (D89, D90). The
-shell is the only program that can read the keyboard, and starts each
-command with tickets for exactly what its line names (D94, D95). B8
-attacked every defense again, closed the ways to hog the machine, and made
-each defense below name the test that attacks it, checked by a test of its
-own (D104). B9a starts the same kernel on a PC, through our own UEFI
-loader, and refuses a processor without NX, SMEP and SMAP (D111, D115).
-B9b runs programs on the PC behind a "door": while a program runs, its
-page tables hold nothing of the kernel but the few pages that lead back in
-(D121). The PC has its own screen, drawn in MiniOS's own letters, and its
-keyboard (D119, D122).** Nothing here counts as a defense until a test attacks it and
-the attack fails.
+Nothing here counts as a defense until a test attacks it and the attack
+fails (D104). Gaps are written down, not hidden.
+
+**Status (2026-12-30): milestones B0 to B9c are done, in QEMU only.** The
+kernel runs untrusted programs in user mode on a Raspberry Pi 3 and an
+x86-64 PC, each in its own address space, with only the tickets
+(capabilities) it was handed. The file system runs as a program. On the
+PC, the disk is used only behind the IOMMU, and the firmware starts only a
+loader signed with MiniOS's key. Nothing has run on real hardware yet.
+
+## Reporting a vulnerability
+
+Please report security problems privately, through GitHub's private
+vulnerability reporting: the repository's **Security** tab, then **Report
+a vulnerability**. Do not open a public issue for them.
+
+Include the commit you tested, the machine (QEMU Pi 3, QEMU PC, or real
+hardware, and the QEMU version), how to reproduce it, and what you
+expected to happen instead. MiniOS is a research project maintained by one
+person: there is no fixed response time, and no supported release to
+backport fixes to.
+
+## How this file is organized
+
+1. [Trust model](#trust-model): what is trusted and what is not.
+2. [Principles](#principles-proposed-follow-from-d31).
+3. [Attacks and planned defenses](#attacks-and-planned-defenses): the
+   register of attacks by category (A memory, B programs on the kernel,
+   C between programs, D files and supply chain, E hardware), each with
+   its status and the tests that attack it.
+4. One section per milestone, in the order MiniOS was built (see
+   [Milestones](#milestones)), each with a table of attacks, defenses,
+   status and tests, then its known gaps.
+5. Background: the GPU and DMA path, moving to a normal machine, coding
+   rules.
+
+A test (`minios-host/tests/security_doc.rs`) checks that every row marked
+tested names tests that exist.
+
+## Trust model
+
+Modelled on Firecracker's threat containment: what is trusted, what is
+not, and the boundary that contains it. How each boundary works is in the
+[architecture overview](docs/architecture.md) and the subsystem documents.
+
+| Component | Trusted? | Boundary that contains it |
+|---|---|---|
+| Programs, including the shell and the file system | **No.** Assumed malicious (D36) | User mode, a private address space, tickets, checked requests |
+| Disk contents (SD card, PC disk, memory disk) | **No** | Parsed only by the file system program; partition tables checked by the kernel |
+| Devices that can copy memory (PC) | **No** | The IOMMU, with every device blocked but the disk (D114, D131) |
+| Firmware tables (ACPI) | **No** | Bounds-checked parser over read-only mappings (D130) |
+| Typed input | **No** | Only the shell can read it (D94); control bytes filtered |
+| The loader's handover | Checked, then believed | Ranges validated before use (D111) |
+| Firmware (UEFI, the Pi's GPU firmware) | **Yes**, unavoidably | Secure Boot on the PC limits which loader it starts (D116). On the Pi it cannot be contained (D38) |
+| The kernel, the scheduler core, the loader | **Yes** | Kept small; `unsafe` confined to listed files (D47) |
+| The hardware (processor, memory, buses) | **Yes** | Physical attacks are out of scope (E5) |
+
+## Milestones
+
+Each milestone below has its own section, in the order it was built.
+
+| Milestone | Done | What it built | Section |
+|---|---|---|---|
+| B0 | 2026-12-20 | Split into `minios-core` (no `std`, no `unsafe`), `minios-host` and `kernel` | — |
+| B1 | 2026-12-20 | Boot on the Pi: EL2 to EL1, serial output, other cores parked, fail closed | [Boot](#boot-b1) |
+| B2 | 2026-12-20 | Exception vectors, crash reports, the 10 ms tick, serial input | [Interrupts and faults](#interrupts-and-faults-b2) |
+| B3 | 2026-12-20 | Frames, kernel heap, page tables with W^X, guard pages | [Kernel memory](#kernel-memory-b3) |
+| B4 | 2026-12-20 | Kernel threads scheduled by the core's CFS | [Threads](#threads-b4) |
+| B5a | 2026-12-20 | Untrusted programs at EL0, each in its own randomized address space; the window | [Programs](#programs-b5a) |
+| B5b | 2026-12-20 | Tickets; programs starting programs with part of what they hold | [Tickets](#tickets-b5b) |
+| B6a | 2026-12-21 | Talking points; the file system as a program; folder tickets; programs in Rust, through a strict ELF loader | [Files and talking](#files-and-talking-between-programs-b6a) |
+| B6b | 2026-12-21 | The SD card, read by a small polled driver | [The SD card](#the-sd-card-b6b) |
+| B7 | 2026-12-22 | The shell and its commands, each given only what its line names | [The shell](#the-shell-b7) |
+| B8 | 2026-12-28 | Every defense attacked again; ways to hog the machine closed; this file checked by a test | [Hardening](#hardening-b8) |
+| B9a | 2026-12-28 | The same kernel on an x86-64 PC, through its own UEFI loader | [The PC](#the-pc-b9a) |
+| B9b | 2026-12-29 | Programs, screen and keyboard on the PC; the door | [Programs, screen and keyboard on the PC](#programs-screen-and-keyboard-on-the-pc-b9b) |
+| B9c | 2026-12-30 | The PC's disk behind its IOMMU; Secure Boot | [The PC's disk, IOMMU and Secure Boot](#the-pcs-disk-iommu-and-secure-boot-b9c) |
+
+An audit after B9b and its fixes are recorded as D125 and in
+[docs/history/audit-b9b.md](docs/history/audit-b9b.md).
 
 Hardware facts below were written from general knowledge of the boards.
 Check each one against the ARM and Raspberry Pi documentation in the
@@ -608,8 +670,10 @@ the machine and MiniOS cannot detect it.
 | Ports that can attack memory | Few | PCIe and Thunderbolt, need the IOMMU |
 | Drivers | A few fixed devices | Many different devices, so a larger attack surface |
 
-The kernel uses the protections a machine has and reports at boot which ones
-are missing, rather than silently running without them.
+The kernel uses the protections a machine has and says at boot which ones
+are missing, rather than silently running without them. On the PC, NX,
+SMEP, SMAP and hardware random numbers are required: without them it
+refuses to start (D115, D118).
 
 ## Secure coding rules (proposed)
 

@@ -19,9 +19,9 @@ child processes) is complete.
 | **B8** | Attack and harden | The attack suite runs and every result is recorded | Try to break every defense; fix or record what gets through |
 | **B9** | Port to an x86-64 PC (D37, D39), in QEMU first | The same programs and attack suite run there | IOMMU, the CPU protections the Pi lacks, Secure Boot |
 
-**Stretch goals after B7:** address randomization (if not done in B5),
-signed programs, signed boot, encrypted storage, multicore, signals, pipes,
-blocking I/O, SD card writes, HDMI output.
+**Stretch goals after B7:** address randomization (done in B5),
+signed programs, signed boot (done on the PC in B9c), encrypted storage,
+multicore, signals, pipes, blocking I/O, SD card writes, HDMI output.
 
 **To do later (Raza):**
 - More fonts for the screen, besides MiniOS's own letters (D119).
